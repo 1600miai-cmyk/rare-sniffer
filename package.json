@@ -1,0 +1,67 @@
+{
+  "name": "rare-sniffer",
+  "productName": "Rare Sniffer",
+  "version": "2.9.0",
+  "description": "Disk space analyzer with Apple-style folders and animated treemaps.",
+  "main": "src/main.js",
+  "author": "Tom",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "bash build-win.sh",
+    "dist:linux": "electron-builder --linux AppImage"
+  },
+  "build": {
+    "appId": "app.raresniffer.desktop",
+    "productName": "Rare Sniffer",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico",
+      "extraResources": [
+        {
+          "from": "native/bin/rsscan.exe",
+          "to": "rsscan.exe"
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Rare Sniffer",
+      "artifactName": "RareSniffer-Setup-${version}.exe"
+    },
+    "linux": {
+      "target": "AppImage",
+      "icon": "build/icon.png",
+      "category": "Utility",
+      "extraResources": [
+        {
+          "from": "native/bin/rsscan-linux",
+          "to": "rsscan-linux"
+        }
+      ]
+    }
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "resedit": "^2.0.3",
+    "pe-library": "2.0.3"
+  },
+  "updateRepo": "1600miai-cmyk/rare-sniffer",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/1600miai-cmyk/rare-sniffer.git"
+  }
+}
