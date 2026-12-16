@@ -1,0 +1,43 @@
+# Builds the Windows installer and publishes it as a GitHub release when a tag vX.Y.Z is pushed.
+# The app's "Check for updates" reads these releases.
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - name: Install NSIS
+        run: sudo apt-get update && sudo apt-get install -y nsis
+      - run: npm ci
+      - name: Check the tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/')
+        run: test "v$(node -p 'require("./package.json").version')" = "${GITHUB_REF_NAME}"
+      - name: Build installer
+        run: bash build-win.sh
+      - name: SHA256
+        run: cd dist && sha256sum RareSniffer-Setup-*.exe | tee SHA256SUMS.txt
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Rare Sniffer ${{ github.ref_name }}
+          files: |
+            dist/RareSniffer-Setup-*.exe
+            dist/SHA256SUMS.txt
+          body: |
+            Rare Sniffer for Windows (x64). Download **RareSniffer-Setup-*.exe** below and run it.
+            Already installed? Open **I → Check for updates** in the app.
