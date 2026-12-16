@@ -1,10 +1,10 @@
-# Builds the Windows installer and publishes it as GitHub release vX.Y.Z whenever the version
-# in package.json changes on main (or when run by hand). The app's "Check for updates" reads these releases.
+# Builds the Windows installer and publishes it as GitHub release vX.Y.Z (version from package.json).
+# Runs ONLY when the "release" branch is pushed, which is done only when Tom asks to publish.
+# Pushing to main never publishes anything. The app's "Check for updates" reads these releases.
 name: Release
 on:
   push:
-    branches: [main]
-    paths: [package.json, package-lock.json, .github/workflows/release.yml]
+    branches: [release]
   workflow_dispatch:
 permissions:
   contents: write
