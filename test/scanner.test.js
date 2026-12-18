@@ -168,11 +168,11 @@ test('a filter sees the new files', async () => {
 });
 
 test('a page drawn while a folder is read again does not freeze its old sizes', async () => {
-  for (let i = 0; i < 300; i++) write(`Game/new-${i}.mp4`, 10);
+  for (let i = 0; i < 300; i++) write(`GameTwo/new-${i}.mp4`, 10);
   tell({ type: 'filter', spec: { allow: ['mp4'] } });
   let reading = true;
 
-  const synced = ask({ type: 'sync', path: path.join(root, 'Game') }).then(() => { reading = false; });
+  const synced = ask({ type: 'sync', path: path.join(root, 'GameTwo') }).then(() => { reading = false; });
   while (reading) { await tree(); await new Promise(setImmediate); }
   await synced;
 
