@@ -27,7 +27,7 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), 'rsb-'));
 process.on('exit', () => fs.rmSync(work, { recursive: true, force: true }));
 
 function findNsis() {
-  const places = [process.env.NSIS_DIR, `${process.env['ProgramFiles(x86)']}\\NSIS`, `${process.env.ProgramFiles}\\NSIS`];
+  const places = [process.env.NSIS_DIR, `${process.env.USERPROFILE}\\RareSniffer-Tools\\nsis`, `${process.env['ProgramFiles(x86)']}\\NSIS`, `${process.env.ProgramFiles}\\NSIS`];
   const exe = places.filter(Boolean).map((d) => path.join(d, 'makensis.exe')).find((f) => fs.existsSync(f));
   if (!exe) throw new Error('NSIS not found. Install it, or set NSIS_DIR to its folder.');
   return exe;
