@@ -1,13 +1,15 @@
 {
   "name": "rare-sniffer",
   "productName": "Rare Sniffer",
-  "version": "2.9.0",
+  "version": "2.10.0",
   "description": "Disk space analyzer with Apple-style folders and animated treemaps.",
   "main": "src/main.js",
   "author": "Tom",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
+    "test": "node --test test/scanner.test.js test/cleaner.test.js",
+    "dist:fast": "node tools/build-installer.mjs",
     "dist:win": "bash build-win.sh",
     "dist:linux": "electron-builder --linux AppImage"
   },
@@ -17,6 +19,9 @@
     "files": [
       "src/**/*",
       "package.json"
+    ],
+    "electronLanguages": [
+      "en-US"
     ],
     "directories": {
       "output": "dist",
