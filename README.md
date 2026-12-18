@@ -1,5 +1,7 @@
 # Rare Sniffer
 
+> **Nouvelle session Claude Code ?** Lis d'abord [MANIFESTO.md](MANIFESTO.md) (direction artistique et ligne directrice), puis [docs/DESIGN-GUIDE.md](docs/DESIGN-GUIDE.md).
+
 Analyseur d'espace disque local en treemap, inspiré du principe de SpaceSniffer, avec une interface noir et blanc.
 
 ## Fonctions (V1)
