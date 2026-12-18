@@ -9,7 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
-const { nameFiles } = require('./cleaner-names.js');
+const { nameFiles, groupByName } = require('./cleaner-names.js');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CHROMIUM = ['Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache'];
@@ -117,29 +117,58 @@ async function measure({ env = process.env, now = Date.now(), running } = {}) {
   }));
   return list.filter((c) => c.files > 0);
 }
-async function clean(ids, { env = process.env, now = Date.now(), running } = {}) {
+// Files one category would delete, each with its readable name. Reads only.
+async function namedFiles(cat, { env, now }) {
+  const files = [], folders = await foldersOf(cat, env);
+  for (const folder of folders) {
+    const sum = { bytes: 0, files: 0, skipped: 0, list: [] };
+    await walk(folder, { minAge: cat.minAge, whole: cat.whole, now, erase: false }, sum);
+    for (const f of sum.list) files.push({ ...f, folder });
+  }
+  return { folders, files: await nameFiles(files, cat) };
+}
+
+// Deletes only the items whose name was chosen, then the folders this leaves empty.
+async function runChosen(cat, only, opts) {
+  const { folders, files } = await namedFiles(cat, opts);
+  const sum = { bytes: 0, files: 0, skipped: 0 };
+  for (const f of files.filter((x) => only.has(x.name))) {
+    try { await fs.promises.unlink(f.path); } catch { sum.skipped++; continue; }
+    sum.bytes += f.bytes; sum.files++;
+    for (let dir = path.dirname(f.path); dir.length > f.folder.length; dir = path.dirname(dir)) {
+      try { await fs.promises.rmdir(dir); } catch { break; } // something is left in it
+    }
+  }
+  return { ...sum, folders };
+}
+
+// wanted: category ids, or { id, only: [names from details] } to clean a part. A broken choice cleans nothing.
+function readChoice(wanted) {
+  const choice = new Map();
+  for (const w of wanted) {
+    if (typeof w === 'string') choice.set(w, null);
+    else if (w && typeof w.id === 'string') choice.set(w.id, new Set(Array.isArray(w.only) ? w.only.map(String) : []));
+  }
+  return choice;
+}
+async function clean(wanted, { env = process.env, now = Date.now(), running } = {}) {
   const apps = running === undefined ? await runningApps() : running;
+  const choice = readChoice(wanted);
   const total = { bytes: 0, files: 0, skipped: 0, folders: [], busy: [] };
-  for (const cat of CATEGORIES.filter((c) => ids.includes(c.id))) {
+  for (const cat of CATEGORIES.filter((c) => choice.has(c.id))) {
     if (isBusy(cat, apps)) { total.busy.push(cat.name); continue; }
-    const r = await run(cat, { env, now, erase: true });
+    const only = choice.get(cat.id);
+    const r = only ? await runChosen(cat, only, { env, now }) : await run(cat, { env, now, erase: true });
     total.bytes += r.bytes; total.files += r.files; total.skipped += r.skipped; total.folders.push(...r.folders);
   }
   return total;
 }
 
-const MAX_DETAILS = 100;
-// What one category would delete, grouped under readable names. Reads only.
+const MAX_DETAILS = 500;
 async function details(id, { env = process.env, now = Date.now() } = {}) {
   const cat = CATEGORIES.find((c) => c.id === id);
   if (!cat) return { items: [], more: 0, moreBytes: 0 };
-  const files = [];
-  for (const folder of await foldersOf(cat, env)) {
-    const sum = { bytes: 0, files: 0, skipped: 0, list: [] };
-    await walk(folder, { minAge: cat.minAge, whole: cat.whole, now, erase: false }, sum);
-    for (const f of sum.list) files.push({ ...f, folder });
-  }
-  const items = await nameFiles(files, cat), rest = items.slice(MAX_DETAILS);
+  const items = groupByName((await namedFiles(cat, { env, now })).files), rest = items.slice(MAX_DETAILS);
   return { items: items.slice(0, MAX_DETAILS), more: rest.length, moreBytes: rest.reduce((t, i) => t + i.bytes, 0) };
 }
 

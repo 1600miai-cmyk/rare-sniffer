@@ -755,6 +755,8 @@ async function openCleaner(el) {
 async function loadCleaner(message) {
   try { cleanRows = await sniff.cleanMeasure(); } catch { renderCleaner('Could not read the caches.'); return; }
   for (const c of cleanRows) { if (!c.on && !cleanSeen.has(c.id)) cleanOff.add(c.id); cleanSeen.add(c.id); }
+  for (const id of cleanPart.keys()) cleanOff.add(id); // the rest of a row chosen in part was not wanted
+  cleanPart.clear();
   cleanRows = cleanRows.slice().sort((a, b) => b.bytes - a.bytes);
   renderCleaner(message);
 }
@@ -763,7 +765,12 @@ const CLEAN_GROUPS = [
   { name: 'Temporary files', note: 'Left behind by Windows and your apps.' },
   { name: 'Apps and games', note: 'Saved files that each app makes again.' },
 ];
+// Rows chosen in part: id -> Map(item name -> bytes). Absent: the whole row follows cleanOff.
+const cleanPart = new Map();
 const cleanPicked = () => cleanRows.filter((c) => !c.busy && !cleanOff.has(c.id));
+const pickedBytes = (c) => (cleanPart.has(c.id) ? [...cleanPart.get(c.id).values()].reduce((t, b) => t + b, 0) : c.bytes);
+function pickWhole(id, on) { cleanPart.delete(id); if (on) cleanOff.delete(id); else cleanOff.add(id); }
+function tick(box, on, some) { box.checked = on; box.indeterminate = some; }
 function renderCleaner(message) {
   const list = $('#clean-list'); list.innerHTML = '';
   for (const g of CLEAN_GROUPS) {
@@ -777,68 +784,90 @@ function cleanGroup(g, rows) {
   const group = document.createElement('section'); group.className = 'clean-group';
   group.innerHTML = '<label class="clean-title"><input type="checkbox"><h2></h2><span></span><em></em></label>';
   const all = group.querySelector('input'), free = rows.filter((c) => !c.busy);
-  const refresh = () => {
-    const on = free.filter((c) => !cleanOff.has(c.id)).length;
-    all.checked = on > 0 && on === free.length; all.indeterminate = on > 0 && on < free.length;
-    updateCleanTotal();
-  };
   group.querySelector('h2').textContent = g.name; group.querySelector('span').textContent = g.note;
   group.querySelector('em').textContent = bytes(rows.reduce((t, c) => t + c.bytes, 0));
   all.disabled = !free.length;
-  all.onchange = () => {
-    for (const c of free) { if (all.checked) cleanOff.delete(c.id); else cleanOff.add(c.id); }
-    group.querySelectorAll('.clean-row:not(.busy) input').forEach((x) => { x.checked = all.checked; });
-    refresh();
+  const parts = [];
+  const refresh = () => {
+    parts.forEach((p) => p.show());
+    const on = free.filter((c) => !cleanOff.has(c.id)), full = on.length === free.length && !on.some((c) => cleanPart.has(c.id));
+    tick(all, on.length > 0 && full, on.length > 0 && !full);
+    updateCleanTotal();
   };
-  for (const c of rows) {
-    const row = document.createElement('label'); row.className = 'app-row clean-row' + (c.busy ? ' busy' : '');
-    row.innerHTML = '<input type="checkbox"><div class="ar-main"><b></b><span></span></div><button type="button" class="clean-more">Details</button><em class="ar-size"></em>';
-    const box = row.firstChild; box.disabled = c.busy; box.checked = !c.busy && !cleanOff.has(c.id);
-    box.onchange = () => { if (box.checked) cleanOff.delete(c.id); else cleanOff.add(c.id); refresh(); };
-    row.querySelector('b').textContent = c.name;
-    row.querySelector('span').textContent = c.busy ? `Close ${c.name} to clean it` : c.note;
-    row.querySelector('em').textContent = bytes(c.bytes);
-    const list = document.createElement('div'); list.className = 'clean-details'; list.hidden = true;
-    const more = row.querySelector('.clean-more'); more.setAttribute('aria-expanded', 'false');
-    more.onclick = (e) => { e.preventDefault(); toggleDetails(c, more, list); };
-    group.append(row, list);
-  }
+  all.onchange = () => { free.forEach((c) => pickWhole(c.id, all.checked)); refresh(); };
+  for (const c of rows) { const p = cleanRow(c, refresh); parts.push(p); group.append(p.row, p.list); }
   refresh();
   return group;
 }
+// One row and its "Details" list. show() puts the current choice back on every checkbox.
+function cleanRow(c, refresh) {
+  const row = document.createElement('label'); row.className = 'app-row clean-row' + (c.busy ? ' busy' : '');
+  row.innerHTML = '<input type="checkbox"><div class="ar-main"><b></b><span></span></div><button type="button" class="clean-more" aria-expanded="false">Details</button><em class="ar-size"></em>';
+  row.querySelector('b').textContent = c.name;
+  row.querySelector('span').textContent = c.busy ? `Close ${c.name} to clean it` : c.note;
+  const box = row.querySelector('input'); box.disabled = c.busy;
+  box.onchange = () => { pickWhole(c.id, box.checked); refresh(); };
+  const list = document.createElement('div'); list.className = 'clean-details'; list.hidden = true;
+  const more = row.querySelector('.clean-more');
+  more.onclick = (e) => { e.preventDefault(); toggleDetails(c, more, list, refresh); };
+  const show = () => {
+    const part = cleanPart.get(c.id), on = !c.busy && !cleanOff.has(c.id);
+    tick(box, on && !part, on && !!part);
+    row.querySelector('em').textContent = part ? `${bytes(pickedBytes(c))} of ${bytes(c.bytes)}` : bytes(c.bytes);
+    list.querySelectorAll('input').forEach((x) => { x.checked = on && (!part || part.has(x.value)); });
+  };
+  return { row, list, show };
+}
 // Opens or closes the list of what is inside one row. The list is read on the first opening only.
-async function toggleDetails(c, button, list) {
+async function toggleDetails(c, button, list, refresh) {
   list.hidden = !list.hidden;
   button.textContent = list.hidden ? 'Details' : 'Hide'; button.setAttribute('aria-expanded', String(!list.hidden));
   if (list.hidden || list.childElementCount) return;
-  const line = (name, size) => {
-    const p = document.createElement('p'); p.innerHTML = '<b></b><em></em>';
-    p.firstChild.textContent = name; p.firstChild.title = name; p.lastChild.textContent = size; return p;
-  };
-  list.replaceChildren(line('Reading…', ''));
+  list.replaceChildren(detailLine('Reading…', ''));
   try {
     const d = await sniff.cleanDetails(c.id);
-    const lines = d.items.map((i) => line(i.name, bytes(i.bytes)));
-    if (d.more) lines.push(line(`${count(d.more)} smaller ones`, bytes(d.moreBytes)));
-    list.replaceChildren(...(lines.length ? lines : [line('Nothing left here', '')]));
-  } catch { list.replaceChildren(line('Could not read the details', '')); }
+    const lines = d.items.map((i) => detailLine(i.name, bytes(i.bytes), () => pickItems(c, d, list, refresh), c.busy));
+    if (d.more) lines.push(detailLine(`${count(d.more)} smaller ones, cleaned only with the whole row`, bytes(d.moreBytes)));
+    list.replaceChildren(...(lines.length ? lines : [detailLine('Nothing left here', '')]));
+    refresh();
+  } catch { list.replaceChildren(detailLine('Could not read the details', '')); }
+}
+// onPick: gives the line its own checkbox
+function detailLine(name, size, onPick, busy) {
+  const line = document.createElement(onPick ? 'label' : 'p'); line.innerHTML = (onPick ? '<input type="checkbox">' : '') + '<b></b><em></em>';
+  line.querySelector('b').textContent = name; line.querySelector('b').title = name; line.querySelector('em').textContent = size;
+  if (onPick) { const box = line.firstChild; box.value = name; box.disabled = !!busy; box.onchange = onPick; }
+  return line;
+}
+// Reads the item checkboxes: none = row off, all = whole row, else a part of it
+function pickItems(c, d, list, refresh) {
+  const on = new Set([...list.querySelectorAll('input:checked')].map((x) => x.value));
+  if (!on.size || on.size === d.items.length) pickWhole(c.id, on.size > 0);
+  else { cleanOff.delete(c.id); cleanPart.set(c.id, new Map(d.items.filter((i) => on.has(i.name)).map((i) => [i.name, i.bytes]))); }
+  refresh();
+}
+// "Graphics cache (Fortnite, Roblox)"
+const MAX_NAMES = 3;
+function pickedName(c) {
+  const part = cleanPart.get(c.id); if (!part) return c.name;
+  return `${c.name} (${part.size > MAX_NAMES ? `${part.size} items` : [...part.keys()].join(', ')})`;
 }
 function updateCleanTotal(message) {
-  const picked = cleanRows.length ? cleanPicked() : [], total = picked.reduce((t, c) => t + c.bytes, 0);
+  const picked = cleanRows.length ? cleanPicked() : [], total = picked.reduce((t, c) => t + pickedBytes(c), 0);
   const all = cleanRows.reduce((t, c) => t + c.bytes, 0);
   $('#clean-sum').textContent = message || (cleanRows.length ? `${bytes(all)} found` : 'Nothing to clean.');
   $('#clean-go').textContent = total ? `Clean ${bytes(total)}` : 'Clean'; $('#clean-go').disabled = !total || cleaning;
 }
 $('#clean-go').onclick = async () => {
   const picked = cleanPicked();
-  const ok = await confirmPage({ kicker: 'Cleaner', title: bytes(picked.reduce((t, c) => t + c.bytes, 0)), size: picked.map((c) => c.name).join(' · '), path: '',
+  const ok = await confirmPage({ kicker: 'Cleaner', title: bytes(picked.reduce((t, c) => t + pickedBytes(c), 0)), size: picked.map(pickedName).join(' · '), path: '',
     text: 'These files are deleted for good, not moved to the Recycle Bin. Apps rebuild their caches when needed. You stay signed in: cookies, passwords and history are not touched.',
     check: 'Yes, delete them for good.', yes: 'Clean' });
   if (!ok) return;
   let result = '';
   cleaning = true; updateCleanTotal('Cleaning…');
   try {
-    const r = await sniff.cleanRun(picked.map((c) => c.id));
+    const r = await sniff.cleanRun(picked.map((c) => (cleanPart.has(c.id) ? { id: c.id, only: [...cleanPart.get(c.id).keys()] } : c.id)));
     result = `${bytes(r.bytes)} freed` + (r.skipped ? ` · ${count(r.skipped)} skipped` : '') + (r.busy.length ? ` · ${r.busy.join(', ')} still open` : '');
     toast(result);
     r.folders.forEach(syncCells);
