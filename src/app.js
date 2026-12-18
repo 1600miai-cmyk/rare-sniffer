@@ -792,16 +792,36 @@ function cleanGroup(g, rows) {
   };
   for (const c of rows) {
     const row = document.createElement('label'); row.className = 'app-row clean-row' + (c.busy ? ' busy' : '');
-    row.innerHTML = '<input type="checkbox"><div class="ar-main"><b></b><span></span></div><em class="ar-size"></em>';
+    row.innerHTML = '<input type="checkbox"><div class="ar-main"><b></b><span></span></div><button type="button" class="clean-more">Details</button><em class="ar-size"></em>';
     const box = row.firstChild; box.disabled = c.busy; box.checked = !c.busy && !cleanOff.has(c.id);
     box.onchange = () => { if (box.checked) cleanOff.delete(c.id); else cleanOff.add(c.id); refresh(); };
     row.querySelector('b').textContent = c.name;
     row.querySelector('span').textContent = c.busy ? `Close ${c.name} to clean it` : c.note;
     row.querySelector('em').textContent = bytes(c.bytes);
-    group.appendChild(row);
+    const list = document.createElement('div'); list.className = 'clean-details'; list.hidden = true;
+    const more = row.querySelector('.clean-more'); more.setAttribute('aria-expanded', 'false');
+    more.onclick = (e) => { e.preventDefault(); toggleDetails(c, more, list); };
+    group.append(row, list);
   }
   refresh();
   return group;
+}
+// Opens or closes the list of what is inside one row. The list is read on the first opening only.
+async function toggleDetails(c, button, list) {
+  list.hidden = !list.hidden;
+  button.textContent = list.hidden ? 'Details' : 'Hide'; button.setAttribute('aria-expanded', String(!list.hidden));
+  if (list.hidden || list.childElementCount) return;
+  const line = (name, size) => {
+    const p = document.createElement('p'); p.innerHTML = '<b></b><em></em>';
+    p.firstChild.textContent = name; p.firstChild.title = name; p.lastChild.textContent = size; return p;
+  };
+  list.replaceChildren(line('Reading…', ''));
+  try {
+    const d = await sniff.cleanDetails(c.id);
+    const lines = d.items.map((i) => line(i.name, bytes(i.bytes)));
+    if (d.more) lines.push(line(`${count(d.more)} smaller ones`, bytes(d.moreBytes)));
+    list.replaceChildren(...(lines.length ? lines : [line('Nothing left here', '')]));
+  } catch { list.replaceChildren(line('Could not read the details', '')); }
 }
 function updateCleanTotal(message) {
   const picked = cleanRows.length ? cleanPicked() : [], total = picked.reduce((t, c) => t + c.bytes, 0);

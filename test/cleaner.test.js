@@ -5,7 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { measure, clean, CATEGORIES } = require('../src/cleaner.js');
+const { measure, clean, details, CATEGORIES } = require('../src/cleaner.js');
+const { appName } = require('../src/cleaner-names.js');
 
 const TWO_DAYS_MS = 2 * 24 * 60 * 60 * 1000;
 const NOBODY = new Set();
@@ -111,6 +112,37 @@ test('keeps you signed in: every file that holds a session survives, in every br
 
   assert.equal(r.bytes, 500);
   kept.forEach((f) => assert.ok(fs.existsSync(f), f));
+});
+
+test('details name the game behind each graphics cache, without deleting', async () => {
+  const nv = local('NVIDIA', 'DXCache', 'a1.nvph');
+  write(nv, 0); fs.writeFileSync(nv, Buffer.concat([Buffer.alloc(17), Buffer.from('fortniteclient-win64-shipping.exe'), Buffer.alloc(50)]));
+  const d3d = local('D3DSCache', '11bd', 'x.dxcache');
+  write(d3d, 0); fs.writeFileSync(d3d, Buffer.concat([Buffer.alloc(7), Buffer.from('CatMailCo.exe', 'utf16le'), Buffer.alloc(9)]));
+  write(local('D3DSCache', '11bd', 'x.lock'), 4);
+  write(local('AMD', 'DxCache', 'b.parc'), 8);
+
+  const r = await details('shaders', { env, now: later() });
+
+  assert.deepEqual(r.items.map((i) => [i.name, i.files]), [['Fortnite', 1], ['CatMailCo', 2], ['Unknown app', 1]]);
+  assert.ok(fs.existsSync(nv) && fs.existsSync(d3d));
+});
+
+test('details list the same files as the cleaning: temporary items and browser profiles', async () => {
+  write(local('Temp', 'job', 'a', 'b.dat'), 30); write(local('Temp', 'job', 'c.dat'), 5); write(local('Temp', 'note.txt'), 3);
+  write(local('Temp', 'running', 'app.dll'), 99);
+  write(local('Google/Chrome/User Data/Profile 1/Cache/f'), 7);
+
+  const temp = await details('temp', { env, now: later() });
+  const chrome = await details('chrome', { env, now: later() });
+
+  assert.deepEqual(temp.items, [{ name: 'job', bytes: 35, files: 2 }, { name: 'note.txt', bytes: 3, files: 1 }]);
+  assert.deepEqual(chrome.items, [{ name: 'Images and pages · Profile 1', bytes: 7, files: 1 }]);
+  assert.deepEqual(await details('nope', { env }), { items: [], more: 0, moreBytes: 0 });
+});
+
+test('turns program file names into readable names', () => {
+  assert.deepEqual(['cs2.exe', 'league of legends.exe', 'Battle.net.exe', 'mygame-win64-shipping.exe'].map(appName), ['Counter-Strike 2', 'League of Legends', 'Battle.net', 'Mygame']);
 });
 
 test('puts every category in a group', async () => {
