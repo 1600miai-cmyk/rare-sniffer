@@ -1,7 +1,11 @@
 ; Rare Sniffer – per-user installer (no admin rights needed)
 Unicode true
-SetCompressor /SOLID lzma
-SetCompressorDictSize 64
+!ifdef RUNTIME
+  SetCompressor lzma          ; fast build: the big files arrive already compressed
+!else
+  SetCompressor /SOLID lzma
+  SetCompressorDictSize 64
+!endif
 RequestExecutionLevel user
 ManifestDPIAware true
 
@@ -43,6 +47,24 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "MIT"
 Section "Install"
   ; close a running copy so files can be replaced
   nsExec::Exec 'taskkill /F /IM "${EXE}"'
+  Delete "$INSTDIR\locales\*.pak"   ; older versions shipped every language
+!ifdef RUNTIME
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  SetCompress off
+  File "/oname=files.exe" "${RUNTIME}"
+  SetCompress auto
+  DetailPrint "Copying files..."
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\files.exe" /S /D=$INSTDIR' $0
+  IfErrors +2
+  IntCmp $0 0 files_ok
+    MessageBox MB_OK|MB_ICONSTOP "${APP} could not copy its files. Close ${APP} and try again." /SD IDOK
+    SetErrorLevel 2
+    Abort
+  files_ok:
+  Delete "$PLUGINSDIR\files.exe"
+!endif
   SetOutPath "$INSTDIR"
   File /r "${SRC}\*.*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
