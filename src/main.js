@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, utilityProcess, clipboard, nativeTheme, nativeImage, net } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, utilityProcess, clipboard, nativeTheme, nativeImage, net } = require('electron');
 const { execFile, spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -82,18 +82,14 @@ function createWindow() {
 }
 
 ipcMain.handle('drives', () => listDrives());
-ipcMain.handle('pick-folder', async () => {
-  const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
-  return r.canceled ? null : r.filePaths[0];
-});
 ipcMain.handle('scan', (_e, p) => { tell({ type: 'scan', path: p }); return true; });
 ipcMain.handle('stop', () => { tell({ type: 'stop' }); return true; });
 ipcMain.handle('pause', (_e, on) => { tell({ type: 'pause', on }); return true; });
 ipcMain.handle('filter', (_e, spec) => { tell({ type: 'filter', spec }); return true; });
 ipcMain.handle('exts', async () => (await ask({ type: 'exts' })).list);
 ipcMain.handle('view', (_e, opts) => ask({ type: 'view', ...opts }));
-ipcMain.handle('open', async (_e, id) => { const r = await ask({ type: 'path', id }); if (r.path) shell.openPath(r.path); });
-ipcMain.handle('reveal', async (_e, id) => { const r = await ask({ type: 'path', id }); if (r.path) shell.showItemInFolder(r.path); });
+ipcMain.handle('open', async (_e, id) => { const r = await ask({ type: 'path', id }); if (r.path) shell.openPath(r.path); return r.path; });
+ipcMain.handle('reveal', async (_e, id) => { const r = await ask({ type: 'path', id }); if (r.path) shell.showItemInFolder(r.path); return r.path && path.dirname(r.path); });
 ipcMain.handle('copy-path', async (_e, id) => { const r = await ask({ type: 'path', id }); if (r.path) clipboard.writeText(r.path); return r.path; });
 ipcMain.handle('sys', async (_e, id) => (await ask({ type: 'sys', id })).sys);
 ipcMain.handle('path', async (_e, id) => (await ask({ type: 'path', id })).path);
@@ -102,7 +98,7 @@ ipcMain.handle('trash', async (_e, id) => {
   if (s.sys === 'system') return { ok: false, error: 'Windows system files are protected.' };
   const r = await ask({ type: 'path', id });
   if (!r.path) return { ok: false, error: 'not found' };
-  try { await shell.trashItem(r.path); tell({ type: 'remove', id }); return { ok: true }; }
+  try { await shell.trashItem(r.path); tell({ type: 'remove', id }); return { ok: true, dir: path.dirname(r.path) }; }
   catch (err) { return { ok: false, error: String(err.message || err) }; }
 });
 
@@ -134,7 +130,8 @@ ipcMain.handle('rb-open', () => new Promise((resolve) => {
 ipcMain.handle('clean-measure', () => cleaner.measure());
 ipcMain.handle('clean-details', (_e, id) => cleaner.details(String(id)));
 ipcMain.handle('clean-run', (_e, ids) => cleaner.clean(Array.isArray(ids) ? ids : []));
-ipcMain.handle('prune', (_e, dir) => ask({ type: 'prune', path: String(dir || '') }));
+// Reads one folder of the scan again. levels: see syncDir in scanner.js
+ipcMain.handle('sync', (_e, dir, levels) => ask({ type: 'sync', path: String(dir || ''), levels: Math.max(1, Number(levels) || 1) }));
 ipcMain.handle('app-info', () => ({ version: app.getVersion(), packaged: app.isPackaged, platform: process.platform }));
 // ---------- updates: GitHub releases of the public repo ----------
 const UPDATE_REPO = process.env.RS_UPDATE_REPO || (require('../package.json').updateRepo) || '1600miai-cmyk/rare-sniffer';
@@ -218,13 +215,15 @@ function appDir(a) {
   }
   return '';
 }
+const STORE_APPS = "Get-AppxPackage | Where-Object { -not $_.IsFramework -and $_.SignatureKind -eq 'Store' -and -not $_.NonRemovable } | Select-Object Name,PackageFullName,InstallLocation,Version,Publisher,InstallDate | ConvertTo-Json -Compress";
 let appsCache = null;
 async function listApps() {
+  const storeQuery = ps(STORE_APPS); // both lists are read at the same time
   const r = await helper(['--apps']);
   let desk = [];
   try { desk = JSON.parse(typeof r === 'string' ? r : '[]'); } catch { desk = []; }
   desk.forEach((a) => { a.kind = 'desktop'; a.dir = appDir(a); a.id = a.hive + '\\' + a.view + '\\' + a.key; });
-  const st = await ps("Get-AppxPackage | Where-Object { -not $_.IsFramework -and $_.SignatureKind -eq 'Store' -and -not $_.NonRemovable } | Select-Object Name,PackageFullName,InstallLocation,Version,Publisher,InstallDate | ConvertTo-Json -Compress");
+  const st = await storeQuery;
   let store = [];
   try { store = JSON.parse(st.out || '[]'); if (!Array.isArray(store)) store = [store]; } catch { store = []; }
   store = store.map((x) => ({ kind: 'store', id: 'store\\' + x.PackageFullName, name: x.Name.replace(/^[^.]+\./, '').replace(/([a-z])([A-Z])/g, '$1 $2'), full: x.PackageFullName,
@@ -311,8 +310,6 @@ ipcMain.handle('app-icon', async (_e, id) => {
   return url;
 });
 ipcMain.handle('app-web', (_e, name) => shell.openExternal('https://www.bing.com/search?q=' + encodeURIComponent(name)));
-
-ipcMain.handle('open-url', (_e, url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); });
 
 app.whenReady().then(() => { startScanner(); createWindow(); });
 app.on('window-all-closed', () => { if (scanner) scanner.kill(); app.quit(); });

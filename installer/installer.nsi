@@ -48,6 +48,10 @@ Section "Install"
   ; close a running copy so files can be replaced
   nsExec::Exec 'taskkill /F /IM "${EXE}"'
   Delete "$INSTDIR\locales\*.pak"   ; older versions shipped every language
+  Delete "$INSTDIR\dxcompiler.dll"  ; and Electron files the app never loads
+  Delete "$INSTDIR\vk_swiftshader.dll"
+  Delete "$INSTDIR\vk_swiftshader_icd.json"
+  Delete "$INSTDIR\vulkan-1.dll"
 !ifdef RUNTIME
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
