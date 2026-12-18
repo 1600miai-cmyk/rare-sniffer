@@ -758,20 +758,50 @@ async function loadCleaner(message) {
   cleanRows = cleanRows.slice().sort((a, b) => b.bytes - a.bytes);
   renderCleaner(message);
 }
+const CLEAN_GROUPS = [
+  { name: 'Browsers', note: 'Saved images and pages only. You stay signed in to your sites.' },
+  { name: 'Temporary files', note: 'Left behind by Windows and your apps.' },
+  { name: 'Apps and games', note: 'Saved files that each app makes again.' },
+];
 const cleanPicked = () => cleanRows.filter((c) => !c.busy && !cleanOff.has(c.id));
 function renderCleaner(message) {
   const list = $('#clean-list'); list.innerHTML = '';
-  for (const c of cleanRows) {
+  for (const g of CLEAN_GROUPS) {
+    const rows = cleanRows.filter((c) => c.group === g.name);
+    if (rows.length) list.appendChild(cleanGroup(g, rows));
+  }
+  updateCleanTotal(message);
+}
+// One group: a title with its own checkbox (all / none), then its rows
+function cleanGroup(g, rows) {
+  const group = document.createElement('section'); group.className = 'clean-group';
+  group.innerHTML = '<label class="clean-title"><input type="checkbox"><h2></h2><span></span><em></em></label>';
+  const all = group.querySelector('input'), free = rows.filter((c) => !c.busy);
+  const refresh = () => {
+    const on = free.filter((c) => !cleanOff.has(c.id)).length;
+    all.checked = on > 0 && on === free.length; all.indeterminate = on > 0 && on < free.length;
+    updateCleanTotal();
+  };
+  group.querySelector('h2').textContent = g.name; group.querySelector('span').textContent = g.note;
+  group.querySelector('em').textContent = bytes(rows.reduce((t, c) => t + c.bytes, 0));
+  all.disabled = !free.length;
+  all.onchange = () => {
+    for (const c of free) { if (all.checked) cleanOff.delete(c.id); else cleanOff.add(c.id); }
+    group.querySelectorAll('.clean-row:not(.busy) input').forEach((x) => { x.checked = all.checked; });
+    refresh();
+  };
+  for (const c of rows) {
     const row = document.createElement('label'); row.className = 'app-row clean-row' + (c.busy ? ' busy' : '');
     row.innerHTML = '<input type="checkbox"><div class="ar-main"><b></b><span></span></div><em class="ar-size"></em>';
     const box = row.firstChild; box.disabled = c.busy; box.checked = !c.busy && !cleanOff.has(c.id);
-    box.onchange = () => { if (box.checked) cleanOff.delete(c.id); else cleanOff.add(c.id); updateCleanTotal(); };
+    box.onchange = () => { if (box.checked) cleanOff.delete(c.id); else cleanOff.add(c.id); refresh(); };
     row.querySelector('b').textContent = c.name;
     row.querySelector('span').textContent = c.busy ? `Close ${c.name} to clean it` : c.note;
     row.querySelector('em').textContent = bytes(c.bytes);
-    list.appendChild(row);
+    group.appendChild(row);
   }
-  updateCleanTotal(message);
+  refresh();
+  return group;
 }
 function updateCleanTotal(message) {
   const picked = cleanRows.length ? cleanPicked() : [], total = picked.reduce((t, c) => t + c.bytes, 0);
@@ -782,7 +812,7 @@ function updateCleanTotal(message) {
 $('#clean-go').onclick = async () => {
   const picked = cleanPicked();
   const ok = await confirmPage({ kicker: 'Cleaner', title: bytes(picked.reduce((t, c) => t + c.bytes, 0)), size: picked.map((c) => c.name).join(' · '), path: '',
-    text: 'These files are deleted for good, not moved to the Recycle Bin. Apps rebuild their caches when needed. Your documents, passwords, history and cookies are not touched.',
+    text: 'These files are deleted for good, not moved to the Recycle Bin. Apps rebuild their caches when needed. You stay signed in: cookies, passwords and history are not touched.',
     check: 'Yes, delete them for good.', yes: 'Clean' });
   if (!ok) return;
   let result = '';

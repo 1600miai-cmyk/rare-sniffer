@@ -17,15 +17,15 @@ const electron = (dir) => CHROMIUM.map((c) => `${dir}/${c}`);
 
 // local / roaming: folders under %LOCALAPPDATA% / %APPDATA%. "*" stands for one folder name.
 const CATEGORIES = [
-  { id: 'temp', name: 'Temporary files', note: 'Left behind by apps and installers, older than a day', local: ['Temp'], minAge: DAY_MS, whole: true, on: true },
-  { id: 'reports', name: 'Crash reports', note: 'Error reports and crash dumps, older than a day', minAge: DAY_MS, local: ['Microsoft/Windows/WER/ReportArchive', 'Microsoft/Windows/WER/ReportQueue', 'CrashDumps'], on: true },
-  { id: 'chrome', name: 'Google Chrome', note: 'Web cache', local: chromium('Google/Chrome/User Data'), exe: 'chrome.exe', on: true },
-  { id: 'edge', name: 'Microsoft Edge', note: 'Web cache', local: chromium('Microsoft/Edge/User Data'), exe: 'msedge.exe', on: true },
-  { id: 'brave', name: 'Brave', note: 'Web cache', local: chromium('BraveSoftware/Brave-Browser/User Data'), exe: 'brave.exe', on: true },
-  { id: 'firefox', name: 'Firefox', note: 'Web cache', local: ['Mozilla/Firefox/Profiles/*/cache2', 'Mozilla/Firefox/Profiles/*/startupCache'], exe: 'firefox.exe', on: true },
-  { id: 'discord', name: 'Discord', note: 'Images and videos already seen', roaming: electron('discord'), exe: 'discord.exe', on: true },
-  { id: 'vscode', name: 'Visual Studio Code', note: 'App cache', roaming: [...electron('Code'), 'Code/CachedData'], exe: 'code.exe', on: true },
-  { id: 'shaders', name: 'Game shader cache', note: 'Games rebuild it: first launch can be slower', local: ['D3DSCache', 'NVIDIA/DXCache', 'NVIDIA/GLCache', 'AMD/DxCache', 'AMD/DxcCache'], on: false },
+  { id: 'temp', group: 'Temporary files', name: 'Temp folder', note: 'Left behind by apps and installers, older than a day', local: ['Temp'], minAge: DAY_MS, whole: true, on: true },
+  { id: 'reports', group: 'Temporary files', name: 'Crash reports', note: 'Error reports and crash dumps, older than a day', minAge: DAY_MS, local: ['Microsoft/Windows/WER/ReportArchive', 'Microsoft/Windows/WER/ReportQueue', 'CrashDumps'], on: true },
+  { id: 'chrome', group: 'Browsers', name: 'Google Chrome', note: 'Web cache', local: chromium('Google/Chrome/User Data'), exe: 'chrome.exe', on: true },
+  { id: 'edge', group: 'Browsers', name: 'Microsoft Edge', note: 'Web cache', local: chromium('Microsoft/Edge/User Data'), exe: 'msedge.exe', on: true },
+  { id: 'brave', group: 'Browsers', name: 'Brave', note: 'Web cache', local: chromium('BraveSoftware/Brave-Browser/User Data'), exe: 'brave.exe', on: true },
+  { id: 'firefox', group: 'Browsers', name: 'Firefox', note: 'Web cache', local: ['Mozilla/Firefox/Profiles/*/cache2', 'Mozilla/Firefox/Profiles/*/startupCache'], exe: 'firefox.exe', on: true },
+  { id: 'discord', group: 'Apps and games', name: 'Discord', note: 'Images and videos already seen', roaming: electron('discord'), exe: 'discord.exe', on: true },
+  { id: 'vscode', group: 'Apps and games', name: 'Visual Studio Code', note: 'App cache', roaming: [...electron('Code'), 'Code/CachedData'], exe: 'code.exe', on: true },
+  { id: 'shaders', group: 'Apps and games', name: 'Game shader cache', note: 'Games rebuild it: first launch can be slower', local: ['D3DSCache', 'NVIDIA/DXCache', 'NVIDIA/GLCache', 'AMD/DxCache', 'AMD/DxcCache'], on: false },
 ];
 
 const isRealDir = async (p) => { try { return (await fs.promises.lstat(p)).isDirectory(); } catch { return false; } };
@@ -111,7 +111,7 @@ async function measure({ env = process.env, now = Date.now(), running } = {}) {
   const apps = running === undefined ? await runningApps() : running;
   const list = await Promise.all(CATEGORIES.map(async (cat) => {
     const r = await run(cat, { env, now, erase: false });
-    return { id: cat.id, name: cat.name, note: cat.note, on: cat.on, busy: isBusy(cat, apps), bytes: r.bytes, files: r.files };
+    return { id: cat.id, group: cat.group, name: cat.name, note: cat.note, on: cat.on, busy: isBusy(cat, apps), bytes: r.bytes, files: r.files };
   }));
   return list.filter((c) => c.files > 0);
 }

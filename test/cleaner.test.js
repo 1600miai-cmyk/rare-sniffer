@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { measure, clean } = require('../src/cleaner.js');
+const { measure, clean, CATEGORIES } = require('../src/cleaner.js');
 
 const TWO_DAYS_MS = 2 * 24 * 60 * 60 * 1000;
 const NOBODY = new Set();
@@ -94,6 +94,27 @@ test('cleans the browser cache only: cookies, history and passwords stay', async
 
   assert.equal(r.bytes, 300);
   kept.forEach((f) => assert.ok(fs.existsSync(f), f));
+});
+
+test('keeps you signed in: every file that holds a session survives, in every browser', async () => {
+  const session = ['Preferences', 'Web Data', 'Login Data', 'Network/Cookies', 'Local Storage/leveldb/000003.log', 'Session Storage/000003.log',
+    'IndexedDB/https_site.com_0.indexeddb.leveldb/000003.log', 'Service Worker/Database/000003.log', 'Sessions/Session_1'];
+  const bases = ['Google/Chrome/User Data', 'Microsoft/Edge/User Data', 'BraveSoftware/Brave-Browser/User Data'];
+  const kept = bases.flatMap((b) => [write(local(b, 'Local State'), 5), ...session.map((f) => write(local(b, 'Default', f), 5))]);
+  bases.forEach((b) => write(local(b, 'Default', 'Cache', 'Cache_Data', 'f_1'), 100));
+  kept.push(...['cookies.sqlite', 'logins.json', 'key4.db', 'storage/default/site/ls/data.sqlite'].map((f) => write(roaming('Mozilla/Firefox/Profiles/x.default', f), 5)));
+  write(local('Mozilla/Firefox/Profiles/x.default/cache2/entries/A1'), 100);
+  kept.push(...['Local Storage/leveldb/000003.log', 'Network/Cookies', 'Local State'].map((f) => write(roaming('discord', f), 5)));
+  write(roaming('discord/Cache/Cache_Data/f_1'), 100);
+
+  const r = await clean(CATEGORIES.map((c) => c.id), { env, now: later(), running: NOBODY });
+
+  assert.equal(r.bytes, 500);
+  kept.forEach((f) => assert.ok(fs.existsSync(f), f));
+});
+
+test('puts every category in a group', async () => {
+  assert.ok(CATEGORIES.every((c) => ['Browsers', 'Temporary files', 'Apps and games'].includes(c.group)));
 });
 
 test('leaves the cache of a running app alone', async () => {
