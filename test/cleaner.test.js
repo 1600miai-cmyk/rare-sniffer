@@ -145,6 +145,29 @@ test('turns program file names into readable names', () => {
   assert.deepEqual(['cs2.exe', 'league of legends.exe', 'Battle.net.exe', 'mygame-win64-shipping.exe'].map(appName), ['Counter-Strike 2', 'League of Legends', 'Battle.net', 'Mygame']);
 });
 
+test('cleans only the chosen items of a category', async () => {
+  const game = (f, exe) => { const p = local('NVIDIA', 'DXCache', f); write(p, 0); fs.writeFileSync(p, Buffer.concat([Buffer.alloc(17), Buffer.from(exe), Buffer.alloc(9)])); return p; };
+  const fortnite = game('a.nvph', 'fortniteclient-win64-shipping.exe'), cs2 = game('b.nvph', 'cs2.exe');
+  const job = write(local('Temp', 'job', 'deep', 'a.dat'), 30), note = write(local('Temp', 'note.txt'), 3);
+
+  const r = await clean([{ id: 'shaders', only: ['Fortnite'] }, { id: 'temp', only: ['job'] }], { env, now: later(), running: NOBODY });
+
+  assert.equal(r.files, 2);
+  assert.deepEqual([fortnite, cs2, path.dirname(path.dirname(job)), note].map((f) => fs.existsSync(f)), [false, true, false, true]);
+  assert.ok(fs.existsSync(local('Temp')));
+});
+
+test('a choice never reaches outside the category, and a broken one deletes nothing', async () => {
+  const f = write(local('Temp', 'job', 'a.dat'), 30), young = write(local('Temp', 'live', 'app.dll'), 5);
+  const outside = write(path.join(root, 'Documents', 'thesis.docx'), 7);
+
+  const r = await clean([{ id: 'temp', only: ['live', '..', '../../Documents', outside] }], { env, now: later(), running: NOBODY });
+  const broken = await clean([{ id: 'temp', only: 'job' }, { id: 'temp', only: null }, null, 4], { env, now: later(), running: NOBODY });
+
+  assert.deepEqual([r.files, broken.files], [0, 0]);
+  [f, young, outside].forEach((p) => assert.ok(fs.existsSync(p), p));
+});
+
 test('puts every category in a group', async () => {
   assert.ok(CATEGORIES.every((c) => ['Browsers', 'Temporary files', 'Apps and games'].includes(c.group)));
 });

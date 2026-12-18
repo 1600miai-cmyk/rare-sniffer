@@ -61,12 +61,14 @@ function byKind(files, cat) {
   });
 }
 
-// files: [{ folder, path, bytes }] -> [{ name, bytes, files }], biggest first
+// files: [{ folder, path, bytes }] -> the same files, each with its readable name
 async function nameFiles(files, cat) {
-  let named;
-  if (cat.id === 'shaders') named = await byProgram(files);
-  else if (cat.group === 'Temporary files') named = files.map((f) => ({ ...f, name: firstPart(f.folder, f.path) }));
-  else named = byKind(files, cat);
+  if (cat.id === 'shaders') return byProgram(files);
+  if (cat.group === 'Temporary files') return files.map((f) => ({ ...f, name: firstPart(f.folder, f.path) }));
+  return byKind(files, cat);
+}
+// Named files -> [{ name, bytes, files }], biggest first
+function groupByName(named) {
   const sums = new Map();
   for (const f of named) {
     const s = sums.get(f.name) || { bytes: 0, files: 0 };
@@ -75,4 +77,4 @@ async function nameFiles(files, cat) {
   return [...sums].map(([name, s]) => ({ name, ...s })).sort((a, b) => b.bytes - a.bytes);
 }
 
-module.exports = { nameFiles, appName };
+module.exports = { nameFiles, groupByName, appName };
