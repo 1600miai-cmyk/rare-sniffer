@@ -20,6 +20,7 @@
     <button class="brand" id="brand" title="Back to drives"><span class="dot"></span>Rare Sniffer</button>
     <button id="infobtn" class="mini home-only" title="About Rare Sniffer">I</button>
     <div id="apps-crumb" class="apps-only"><button class="last">Apps</button></div>
+    <div id="clean-crumb" class="clean-only"><button class="last">Cleaner</button></div>
     <div id="nav" class="desk-only"><button id="back" class="round" title="Back (Backspace)" disabled><svg viewBox="0 0 16 16" width="14" height="14"><path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button id="fwd" class="round" title="Forward" disabled><svg viewBox="0 0 16 16" width="14" height="14"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
     <div id="switch" class="desk-only"></div>
     <nav id="where" class="desk-only"></nav>
@@ -56,11 +57,20 @@
     <div id="apps-list"></div>
   </section>
 
+  <section id="clean-view" class="list-page">
+    <div class="apps-head">
+      <div class="apps-title"><h1>Cleaner</h1><p id="clean-sum">Looking for files to clean…</p></div>
+      <button id="clean-go" class="pill" disabled>Clean</button>
+    </div>
+    <div id="clean-list"></div>
+  </section>
+
   <section id="desk">
     <canvas id="map"></canvas>
     <div id="status" class="pill-dark"><span class="pulse"></span><span id="status-text">Ready</span></div>
     <div id="br">
       <div id="info" class="pill-dark"></div>
+      <button id="rbopen" class="pill ghost" title="Open the Windows Recycle Bin"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M2.5 4.5h11M6 4.5V2.8h4v1.7M4 4.5l.7 8.7h6.6l.7-8.7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Open Recycle Bin</span></button>
       <button id="rbbtn" class="pill ghost" title="Empty the Windows Recycle Bin"><span>Empty Recycle Bin</span><em id="rbsize"></em></button>
     </div>
   </section>

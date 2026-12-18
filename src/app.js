@@ -61,8 +61,8 @@ const UI = window.UI = {
     el.firstChild.textContent = n.rest ? `+ ${n.n}` : n.n;
     el.lastChild.textContent = meta;
     // never slide over the status pill: the info pill only uses the free space to its right
-    const st = $('#status').getBoundingClientRect(), rb = $('#rbbtn');
-    const rbW = rb && rb.offsetParent ? rb.getBoundingClientRect().width + 8 : 0;
+    const st = $('#status').getBoundingClientRect();
+    const rbW = [$('#rbopen'), $('#rbbtn')].reduce((w, b) => w + (b.offsetParent ? b.getBoundingClientRect().width + 8 : 0), 0);
     el.style.maxWidth = Math.max(120, window.innerWidth - 20 - rbW - st.right - 14) + 'px';
     el.classList.add('on');
   },
@@ -150,7 +150,7 @@ function closeAllPops() { Object.keys(POPS).forEach(closePop); }
 let drivesCache = [];
 const driveName = (p) => (sniff.platform === 'win32' ? p.slice(0, 2).toUpperCase() : p);
 async function showHome() {
-  body.classList.remove('leaving-home', 'at-apps');
+  body.classList.remove('leaving-home', 'at-apps', 'at-clean');
   body.classList.add('at-home');
   UI.hideInfo(); UI.closeMenu(); closeAllPops(); closeConfirm(false);
   if (map) map.resetBase();                             // leaving the cells page closes every cell (no animation)
@@ -158,6 +158,7 @@ async function showHome() {
   const box = $('#drives'); box.innerHTML = '';
   const tiles = drives.map((d) => ({ name: driveName(d.path), meta: `${bytes(d.free)} free of ${bytes(d.total)}`, used: 1 - d.free / d.total, open: (el) => openDrive(el, d.path) }));
   tiles.push({ name: 'Apps', meta: 'Uninstall what you don’t use', apps: true, open: (el) => openApps(el) });
+  tiles.push({ name: 'Cleaner', meta: 'Caches and temporary files', apps: true, open: (el) => openCleaner(el) });
   tiles.forEach((t, i) => {
     const el = document.createElement('div');
     el.className = 'drive' + (t.apps ? ' apps' : '');
@@ -201,7 +202,7 @@ async function openDrive(el, p) {
 }
 const nextFrames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 60))));
 function showDesk() {
-  body.classList.remove('at-home', 'at-apps');          // 'leaving-home' stays until home shows again: the home page never flashes back
+  body.classList.remove('at-home', 'at-apps', 'at-clean');          // 'leaving-home' stays until home shows again: the home page never flashes back
   if (map) { map.resize(); map.reveal(); map.refresh(); }
 }
 
@@ -337,10 +338,13 @@ async function askTrash(n, after) {
 let rb = { supported: false, bytes: 0, items: 0 };
 async function refreshRecycle() {
   rb = await sniff.rbInfo();
-  $('#rbbtn').classList.toggle('na', !rb.supported);
+  $('#rbbtn').classList.toggle('na', !rb.supported); $('#rbopen').classList.toggle('na', !rb.supported);
   $('#rbsize').textContent = rb.items ? bytes(rb.bytes) : 'empty';
   $('#rbbtn').classList.toggle('empty', !rb.items);
 }
+$('#rbopen').onclick = async () => { const r = await sniff.rbOpen(); if (!r.ok) toast('Could not open it: ' + r.error); };
+// back from Explorer or from an uninstaller window: the bin and the cells may have changed
+window.addEventListener('focus', () => { if (!map) return; refreshRecycle(); if (!UI.scanning) watchedDirs.forEach(syncCells); });
 $('#rbbtn').onclick = async () => {
   await refreshRecycle();
   if (!rb.items) { toast('The Recycle Bin is already empty'); return; }
@@ -380,7 +384,7 @@ window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' && e.target.type !== 'range') { if (e.key === 'Escape') e.target.blur(); return; }
   if (e.key === 'Escape' && UI.menuOpen()) { UI.closeMenu(); return; }
   if (e.key === 'Escape' && Object.keys(POPS).some(isOpen)) { closeAllPops(); return; }
-  if (body.classList.contains('at-apps')) { if (e.key === 'Escape' || e.key === 'Backspace') goHome(); return; }
+  if (body.classList.contains('at-apps') || body.classList.contains('at-clean')) { if (e.key === 'Escape' || e.key === 'Backspace') goHome(); return; }
   if (body.classList.contains('at-home')) return;
   if ((e.key === 'Backspace' || e.key === 'Escape' || (e.altKey && e.key === 'ArrowLeft')) && map) { e.preventDefault(); map.back(); }
   if (e.altKey && e.key === 'ArrowRight' && map) map.forward();
@@ -689,8 +693,9 @@ async function uninstallApp(a) {
   toast(`Uninstalling ${a.name}…`);
   const r = await sniff.appUninstall(a.id);
   await loadApps(true);
-  if (r.external) { toast('Finish the uninstall in the window that opened'); return; }
-  if (!r.stillListed && !r.leftover) { toast(`${a.name} is uninstalled`); afterAppChange(); return; }
+  if (r.external) { if (a.dir) watchedDirs.add(a.dir); toast('Finish the uninstall in the window that opened'); return; }
+  afterAppChange(a);
+  if (!r.stillListed && !r.leftover) { toast(`${a.name} is uninstalled`); return; }
   if (r.stillListed && !r.leftover && !r.ok) { toast('The uninstaller did not finish'); return; }
   const fresh = apps.find((x) => x.id === a.id) || a;
   const go = await confirmPage({ kicker: 'Leftovers found', title: a.name,
@@ -709,7 +714,7 @@ async function doForce(a) {
   const r = await sniff.appForce(a.id);
   await loadApps(true);
   toast(r.ok ? `${a.name} removed${r.folder ? ', folder in the Recycle Bin' : ''}` : 'Could not remove it: ' + (r.error || ''));
-  afterAppChange();
+  afterAppChange(a);
 }
 async function removeEntry(a) {
   const ok = await confirmPage({ kicker: 'Remove entry', title: a.name, size: '', path: '',
@@ -719,7 +724,78 @@ async function removeEntry(a) {
   const r = await sniff.appRemoveEntry(a.id);
   toast(r.ok ? 'Removed from the list' : 'Could not remove the entry');
 }
-function afterAppChange() { refreshRecycle(); if (map && !UI.scanning) toast('Rescan the drive to update the blocks'); }
+// The cells follow the disk, no rescan needed. Uninstalls that finish in another program
+// (Steam…) are checked again each time the window gets the focus back.
+const watchedDirs = new Set();
+const syncing = new Map(); // folder -> true when it must be checked again after the current check
+async function syncCells(dir) {
+  if (!map) return;
+  if (syncing.has(dir)) { syncing.set(dir, true); return; }
+  syncing.set(dir, false);
+  try {
+    const r = await sniff.prune(dir);
+    if (r.gone || !r.found) watchedDirs.delete(dir);
+    if (r.freed || r.gone) refreshAll();
+  } finally {
+    const again = syncing.get(dir); syncing.delete(dir);
+    if (again) syncCells(dir);
+  }
+}
+function afterAppChange(a) { refreshRecycle(); if (a.dir) syncCells(a.dir); }
+// ---------- Cleaner: caches and temporary files ----------
+let cleanRows = [], cleaning = false;
+const cleanOff = new Set(), cleanSeen = new Set();   // cleanOff: ids the user does not want
+async function openCleaner(el) {
+  if (opening) return;
+  if (el) await folderOut(el);
+  body.classList.remove('at-home'); body.classList.add('at-clean');
+  cleanRows = []; renderCleaner('Looking for files to clean…');
+  await nextFrames(); await loadCleaner();
+}
+async function loadCleaner(message) {
+  try { cleanRows = await sniff.cleanMeasure(); } catch { renderCleaner('Could not read the caches.'); return; }
+  for (const c of cleanRows) { if (!c.on && !cleanSeen.has(c.id)) cleanOff.add(c.id); cleanSeen.add(c.id); }
+  cleanRows = cleanRows.slice().sort((a, b) => b.bytes - a.bytes);
+  renderCleaner(message);
+}
+const cleanPicked = () => cleanRows.filter((c) => !c.busy && !cleanOff.has(c.id));
+function renderCleaner(message) {
+  const list = $('#clean-list'); list.innerHTML = '';
+  for (const c of cleanRows) {
+    const row = document.createElement('label'); row.className = 'app-row clean-row' + (c.busy ? ' busy' : '');
+    row.innerHTML = '<input type="checkbox"><div class="ar-main"><b></b><span></span></div><em class="ar-size"></em>';
+    const box = row.firstChild; box.disabled = c.busy; box.checked = !c.busy && !cleanOff.has(c.id);
+    box.onchange = () => { if (box.checked) cleanOff.delete(c.id); else cleanOff.add(c.id); updateCleanTotal(); };
+    row.querySelector('b').textContent = c.name;
+    row.querySelector('span').textContent = c.busy ? `Close ${c.name} to clean it` : c.note;
+    row.querySelector('em').textContent = bytes(c.bytes);
+    list.appendChild(row);
+  }
+  updateCleanTotal(message);
+}
+function updateCleanTotal(message) {
+  const picked = cleanRows.length ? cleanPicked() : [], total = picked.reduce((t, c) => t + c.bytes, 0);
+  const all = cleanRows.reduce((t, c) => t + c.bytes, 0);
+  $('#clean-sum').textContent = message || (cleanRows.length ? `${bytes(all)} found` : 'Nothing to clean.');
+  $('#clean-go').textContent = total ? `Clean ${bytes(total)}` : 'Clean'; $('#clean-go').disabled = !total || cleaning;
+}
+$('#clean-go').onclick = async () => {
+  const picked = cleanPicked();
+  const ok = await confirmPage({ kicker: 'Cleaner', title: bytes(picked.reduce((t, c) => t + c.bytes, 0)), size: picked.map((c) => c.name).join(' · '), path: '',
+    text: 'These files are deleted for good, not moved to the Recycle Bin. Apps rebuild their caches when needed. Your documents, passwords, history and cookies are not touched.',
+    check: 'Yes, delete them for good.', yes: 'Clean' });
+  if (!ok) return;
+  let result = '';
+  cleaning = true; updateCleanTotal('Cleaning…');
+  try {
+    const r = await sniff.cleanRun(picked.map((c) => c.id));
+    result = `${bytes(r.bytes)} freed` + (r.skipped ? ` · ${count(r.skipped)} skipped` : '') + (r.busy.length ? ` · ${r.busy.join(', ')} still open` : '');
+    toast(result);
+    r.folders.forEach(syncCells);
+  } catch { toast('The cleaning did not finish'); }
+  cleaning = false; await loadCleaner(result);
+};
+
 document.querySelectorAll('#apps-tabs button').forEach((b) => { b.onclick = () => { appsTab = b.dataset.k; document.querySelectorAll('#apps-tabs button').forEach((x) => x.classList.toggle('sel', x === b)); renderApps(); }; });
 document.querySelectorAll('.apps-cols button').forEach((b) => { b.onclick = () => { appsSort = b.dataset.k; document.querySelectorAll('.apps-cols button').forEach((x) => x.classList.toggle('sel', x === b)); renderApps(); }; });
 $('#apps-q').addEventListener('input', (e) => { appsQ = e.target.value; renderApps(); });

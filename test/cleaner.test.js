@@ -1,0 +1,139 @@
+'use strict';
+// Every test works in its own throwaway AppData: the real one is never read or cleaned.
+const { test, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { measure, clean } = require('../src/cleaner.js');
+
+const TWO_DAYS_MS = 2 * 24 * 60 * 60 * 1000;
+const NOBODY = new Set();
+let root, env;
+const local = (...p) => path.join(env.LOCALAPPDATA, ...p);
+const roaming = (...p) => path.join(env.APPDATA, ...p);
+function write(file, bytes) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, Buffer.alloc(bytes)); return file; }
+const later = () => Date.now() + TWO_DAYS_MS;
+const sizes = (list) => Object.fromEntries(list.map((c) => [c.id, c.bytes]));
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-clean-'));
+  env = { LOCALAPPDATA: path.join(root, 'Local'), APPDATA: path.join(root, 'Roaming') };
+  fs.mkdirSync(env.LOCALAPPDATA); fs.mkdirSync(env.APPDATA);
+});
+afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+test('measures without deleting anything and hides empty categories', async () => {
+  const f = write(local('Temp', 'old', 'a.tmp'), 100);
+  write(roaming('discord', 'Cache', 'Cache_Data', 'f_1'), 50);
+
+  const list = await measure({ env, now: later(), running: NOBODY });
+
+  assert.deepEqual(sizes(list), { temp: 100, discord: 50 });
+  assert.ok(fs.existsSync(f));
+});
+
+test('deletes old temporary files and empty folders but keeps the Temp folder', async () => {
+  write(local('Temp', 'old', 'deep', 'a.tmp'), 100);
+
+  const r = await clean(['temp'], { env, now: later(), running: NOBODY });
+
+  assert.deepEqual({ bytes: r.bytes, files: r.files, folders: r.folders }, { bytes: 100, files: 1, folders: [local('Temp')] });
+  assert.deepEqual(fs.readdirSync(local('Temp')), []);
+});
+
+test('keeps recent temporary files, even with an old modified date', async () => {
+  const f = write(local('Temp', 'setup', 'unpacked.dll'), 100);
+  fs.utimesSync(f, new Date(2001, 0, 1), new Date(2001, 0, 1));
+  fs.mkdirSync(local('Temp', 'just-created'));
+
+  const r = await clean(['temp'], { env, running: NOBODY });
+
+  assert.equal(r.files, 0);
+  assert.ok(fs.existsSync(f));
+  assert.ok(fs.existsSync(local('Temp', 'just-created')));
+});
+
+test('keeps a whole temporary folder when one file in it is recent', async () => {
+  const old = write(local('Temp', 'job', 'old.dat'), 10);
+  const recent = write(local('Temp', 'job', 'sub', 'recent.dat'), 10);
+  const now = later();
+  const future = new Date(now - 1000);
+  fs.utimesSync(recent, future, future);
+
+  const r = await clean(['temp'], { env, now, running: NOBODY });
+
+  assert.equal(r.files, 0);
+  assert.ok(fs.existsSync(old));
+});
+
+test('keeps a temporary folder that holds a program: it may be running from there', async () => {
+  const data = write(local('Temp', '_MEI123', 'data', 'config.json'), 10);
+  write(local('Temp', '_MEI123', 'python.dll'), 10);
+
+  const r = await clean(['temp'], { env, now: later(), running: NOBODY });
+
+  assert.equal(r.files, 0);
+  assert.ok(fs.existsSync(data));
+});
+
+test('keeps recent crash reports', async () => {
+  const dump = write(local('CrashDumps', 'game.dmp'), 10);
+
+  await clean(['reports'], { env, running: NOBODY });
+
+  assert.ok(fs.existsSync(dump));
+});
+
+test('cleans the browser cache only: cookies, history and passwords stay', async () => {
+  const profile = ['Google', 'Chrome', 'User Data', 'Profile 1'];
+  write(local(...profile, 'Cache', 'Cache_Data', 'data_1'), 300);
+  const kept = ['History', 'Login Data', path.join('Network', 'Cookies')].map((n) => write(local(...profile, n), 10));
+
+  const r = await clean(['chrome'], { env, running: NOBODY });
+
+  assert.equal(r.bytes, 300);
+  kept.forEach((f) => assert.ok(fs.existsSync(f), f));
+});
+
+test('leaves the cache of a running app alone', async () => {
+  const f = write(roaming('discord', 'Cache', 'f_1'), 50);
+  const running = new Set(['discord.exe']);
+
+  const [row] = await measure({ env, running });
+  const r = await clean(['discord'], { env, running });
+
+  assert.equal(row.busy, true);
+  assert.deepEqual({ files: r.files, busy: r.busy }, { files: 0, busy: ['Discord'] });
+  assert.ok(fs.existsSync(f));
+});
+
+test('treats apps as running when the process list is not available', async () => {
+  const f = write(roaming('discord', 'Cache', 'f_1'), 50);
+
+  await clean(['discord'], { env, running: null });
+
+  assert.ok(fs.existsSync(f));
+});
+
+test('never follows a junction, inside a folder or as the folder itself', async () => {
+  const precious = write(path.join(root, 'Documents', 'thesis.docx'), 70);
+  fs.mkdirSync(local('Temp'));
+  fs.symlinkSync(path.dirname(precious), local('Temp', 'link'), 'junction');
+  fs.symlinkSync(path.dirname(precious), local('CrashDumps'), 'junction');
+
+  const r = await clean(['temp', 'reports'], { env, now: later(), running: NOBODY });
+
+  assert.equal(r.files, 0);
+  assert.ok(fs.existsSync(precious));
+});
+
+test('ignores unknown categories and a missing or relative AppData', async () => {
+  write(local('Temp', 'a.tmp'), 10);
+
+  const unknown = await clean(['..', 'C:\\'], { env, now: later(), running: NOBODY });
+  const noEnv = await measure({ env: { LOCALAPPDATA: 'Local' }, now: later(), running: NOBODY });
+
+  assert.equal(unknown.files, 0);
+  assert.deepEqual(noEnv, []);
+});
