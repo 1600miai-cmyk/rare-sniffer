@@ -49,9 +49,9 @@ button:disabled { opacity: .35; cursor: default; }
 .levels .pill:hover { background: #fff; color: #000; }
 .levels span { font-size: 12.5px; font-weight: 700; min-width: 58px; text-align: center; font-variant-numeric: tabular-nums; }
 
-body.at-home .desk-only, body.at-apps .desk-only { display: none !important; }
+body.at-home .desk-only, body.at-apps .desk-only, body.at-clean .desk-only { display: none !important; }
 body:not(.at-home) .home-only { display: none !important; }
-body:not(.at-apps) .apps-only { display: none !important; }
+body:not(.at-apps) .apps-only, body:not(.at-clean) .clean-only { display: none !important; }
 /* icons only when the window is narrow; text labels otherwise (Filter keeps its hamburger) */
 .tool:not(#fbtn) svg { display: none; }
 @media (max-width: 1180px) { .tool:not(#fbtn) svg { display: block; } }
@@ -138,8 +138,8 @@ body.leaving-home .hero { transition: opacity .4s var(--ease), filter .4s, trans
 
 /* ---------- desk ---------- */
 #desk { position: fixed; inset: var(--bar) 0 0 0; opacity: 0; transition: opacity .5s var(--ease) .05s; }
-body:not(.at-home):not(.at-apps) #desk { opacity: 1; }
-body.at-home #desk, body.at-apps #desk { pointer-events: none; }
+body:not(.at-home):not(.at-apps):not(.at-clean) #desk { opacity: 1; }
+body.at-home #desk, body.at-apps #desk, body.at-clean #desk { pointer-events: none; }
 #map { transition: opacity .3s var(--ease); }
 body.switching #map { opacity: 0; transition-duration: .15s; }
 #map { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
@@ -159,12 +159,13 @@ body.scanning #status { background-image: linear-gradient(110deg, transparent 30
 #info { background: #151515; box-shadow: inset 0 0 0 1px #2a2a2a; }
 #info span { color: #8a8a8a; font-weight: 400; }
 #info.on { opacity: 1; transform: none; }
-#rbbtn { flex: none; }
-#rbbtn.na { display: none; }
+#rbbtn, #rbopen { flex: none; }
+#rbbtn.na, #rbopen.na { display: none; }
+#rbopen svg { display: none; }
 #rbbtn.empty em { background: #333; color: #aaa; }
 #rbbtn:hover em { background: #000; color: #fff; }
 #rbbtn.busy { opacity: .5; pointer-events: none; }
-@media (max-width: 1000px) { #rbbtn span { display: none; } }
+@media (max-width: 1000px) { #rbbtn span, #rbopen span { display: none; } #rbopen { width: 34px; padding: 0; } #rbopen svg { display: block; } }
 
 /* ---------- white popovers ---------- */
 .card-pop { position: fixed; z-index: 92; background: #fff; color: #000; border-radius: 16px; padding: 10px 10px 12px; box-shadow: 0 16px 44px #000c, 0 0 0 1px #0000001a; display: none; max-height: calc(100vh - 100px); overflow: auto; font-size: 12.5px; }
@@ -303,8 +304,8 @@ body.dragging-file #drop div { transform: none; }
 #menu button.app:hover { background: #333; }
 
 /* ---------- Apps page (compact list, Geek-like) ---------- */
-#apps-view { position: fixed; inset: var(--bar) 0 0 0; padding: 4px 28px 20px; display: flex; flex-direction: column; opacity: 0; pointer-events: none; transition: opacity .4s var(--ease); }
-body.at-apps #apps-view { opacity: 1; pointer-events: auto; }
+#apps-view, #clean-view { position: fixed; inset: var(--bar) 0 0 0; padding: 4px 28px 20px; display: flex; flex-direction: column; opacity: 0; pointer-events: none; transition: opacity .4s var(--ease); }
+body.at-apps #apps-view, body.at-clean #clean-view { opacity: 1; pointer-events: auto; }
 .apps-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; }
 .apps-title { display: flex; align-items: baseline; gap: 14px; }
 .apps-head h1 { margin: 0; font-size: 30px; line-height: 1; letter-spacing: -.035em; font-weight: 700; }
@@ -355,10 +356,10 @@ body.paused #pause .i-play { display: block; }
 body.paused #pause { background: #fff; color: #000; }
 body.paused #status .pulse { animation: none; opacity: .4; }
 body.paused #status { animation: none; background-image: none; }
-#apps-crumb button { border: 0; height: 31px; padding: 0 14px; border-radius: 999px; background: #fff; color: #000; font-weight: 700; font-size: 13px; cursor: default; }
+#apps-crumb button, #clean-crumb button { border: 0; height: 31px; padding: 0 14px; border-radius: 999px; background: #fff; color: #000; font-weight: 700; font-size: 13px; cursor: default; }
 
 /* ---------- Apps v2.8: light rows, compact centered column ---------- */
-#apps-view > * { width: 100%; max-width: 980px; margin-left: auto; margin-right: auto; }
+#apps-view > *, #clean-view > * { width: 100%; max-width: 980px; margin-left: auto; margin-right: auto; }
 #apps-view .apps-head { margin-bottom: 10px; }
 .apps-cols, .app-row { grid-template-columns: 20px minmax(0, 1fr) 84px 96px 150px; gap: 10px; }
 .apps-cols { border-bottom: 0; padding: 0 10px 4px; }
@@ -372,6 +373,13 @@ body.paused #status { animation: none; background-image: none; }
 .ar-ico.img { background-color: transparent; filter: drop-shadow(0 0 1px rgba(0,0,0,.55)); }
 .ar-act .pill { height: 22px; font-size: 11.5px; padding: 0 10px; }
 @media (max-width: 1000px) { .apps-cols, .app-row { grid-template-columns: 20px minmax(0, 1fr) 76px 0 140px; } }
+
+/* ---------- Cleaner page: same light rows as Apps ---------- */
+#clean-list { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 3px; }
+.app-row.clean-row { grid-template-columns: 20px minmax(0, 1fr) 84px; flex: none; cursor: pointer; }
+.clean-row input { width: 15px; height: 15px; margin: 0; accent-color: #0b0b0b; }
+.app-row.clean-row.busy, .app-row.clean-row.busy:hover { background: #262626; color: #9a9a9a; cursor: default; }
+.app-row.clean-row.busy .ar-main span { color: #8a8a8a; }
 
 /* update available: small white dot on the I button */
 #infobtn { position: relative; }

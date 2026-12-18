@@ -99,12 +99,14 @@ function pump() {
 }
 
 let progressTimer = null;
+const scanWaiters = []; // resolved when the running scan ends
 function progress(done = false) {
   send({ type: 'progress', files: nFiles, dirs: nDirs, bytes: rootId >= 0 ? size[rootId] : 0,
     errors: nErrors, done, paused, elapsed: (paused ? pausedAt : Date.now()) - started - pausedMs, version });
 }
 function finish() {
   scanning = false; clearInterval(progressTimer); version++; progress(true);
+  scanWaiters.splice(0).forEach((go) => go());
 }
 
 function startScan(p) {
@@ -345,8 +347,53 @@ function remove(id) {
   addSize(parent[id], -s, -f);
   const sib = kids[parent[id]]; const k = sib.indexOf(id); if (k >= 0) sib.splice(k, 1);
   const stack = [id];
-  while (stack.length) { const x = stack.pop(); alive[x] = false; if (kids[x]) stack.push(...kids[x]); }
+  while (stack.length) { const x = stack.pop(); alive[x] = false; for (const k of kids[x] || []) stack.push(k); }
   version++;
+}
+
+// ---------- cells follow the disk after an uninstall ----------
+// Known folder for a disk path (Windows paths ignore case), or -1. The scanned root itself never matches.
+function findDir(p) {
+  if (rootId < 0 || !p) return -1;
+  const rel = path.relative(rootPath.toLowerCase(), path.resolve(p).toLowerCase());
+  if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return -1;
+  let id = rootId;
+  for (const part of rel.split(path.sep)) {
+    const next = kids[id].find((k) => alive[k] && isDir[k] && names[k].toLowerCase() === part);
+    if (next === undefined) return -1;
+    id = next;
+  }
+  return id;
+}
+// Removes the entries under `id` that are no longer on the disk.
+async function pruneDir(id) {
+  const scan = names; // replaced when another scan starts: its ids mean something else
+  let onDisk;
+  try { onDisk = new Set(await fs.promises.readdir(fullPath(id))); }
+  catch (err) {
+    if (names === scan && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) remove(id);
+    return; // not readable: keep what we know
+  }
+  if (names !== scan || !alive[id]) return;
+  for (const k of kids[id].slice()) {
+    if (names !== scan) return;
+    const exact = !names[k].includes('\uFFFD'); // a name the helper could not encode cannot be compared
+    if (exact && !onDisk.has(names[k])) remove(k);
+    else if (isDir[k]) await pruneDir(k);
+  }
+}
+async function prune({ reqId, path: dir }) {
+  if (scanning) await new Promise((go) => scanWaiters.push(go));
+  const scan = names, id = findDir(dir);
+  if (id < 0) return send({ type: 'prune', reqId, found: false, gone: false, freed: 0 });
+  const before = size[id];
+  try {
+    await fs.promises.access(rootPath); // unplugged drive: nothing was deleted, keep the cells
+    if (names === scan) await pruneDir(id);
+  } catch { /* answer with what was updated so far */ }
+  if (names !== scan) return send({ type: 'prune', reqId, found: false, gone: false, freed: 0 });
+  const gone = !alive[id];
+  send({ type: 'prune', reqId, found: true, gone, freed: gone ? before : before - size[id] });
 }
 
 port.on('message', (e) => {
@@ -359,6 +406,7 @@ port.on('message', (e) => {
     case 'exts': send({ type: 'exts', reqId: m.reqId, list: extStats() }); break;
     case 'view': view(m); break;
     case 'remove': remove(m.id); break;
+    case 'prune': prune(m); break;
     case 'sys': { let sys = false; for (let p = m.id; p >= 0 && p !== rootId; p = parent[p]) if (isSystem(p) || (isDir[p] && isAppDir(p))) { sys = isSystem(p) ? 'system' : 'app'; break; } send({ type: 'sys', reqId: m.reqId, sys }); break; }
     case 'path': send({ type: 'path', reqId: m.reqId, path: alive[m.id] ? fullPath(m.id) : null }); break;
   }

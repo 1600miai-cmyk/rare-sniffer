@@ -4,6 +4,7 @@ const { execFile, spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const cleaner = require('./cleaner.js');
 
 nativeTheme.themeSource = 'dark';
 
@@ -123,6 +124,16 @@ ipcMain.handle('rb-empty', async () => {
   if (r === 'OK') return { ok: true };
   return { ok: false, error: r ? r.error || r : 'Only available on Windows.' };
 });
+ipcMain.handle('rb-open', () => new Promise((resolve) => {
+  if (process.platform !== 'win32') return resolve({ ok: false, error: 'Only available on Windows.' });
+  const p = spawn('explorer.exe', ['shell:RecycleBinFolder'], { detached: true, stdio: 'ignore' });
+  p.once('error', (err) => resolve({ ok: false, error: err.message }));
+  p.once('spawn', () => { p.unref(); resolve({ ok: true }); });
+}));
+// Fast cleaner: the page only sends category ids, the folders are fixed in cleaner.js
+ipcMain.handle('clean-measure', () => cleaner.measure());
+ipcMain.handle('clean-run', (_e, ids) => cleaner.clean(Array.isArray(ids) ? ids : []));
+ipcMain.handle('prune', (_e, dir) => ask({ type: 'prune', path: String(dir || '') }));
 ipcMain.handle('app-info', () => ({ version: app.getVersion(), packaged: app.isPackaged, platform: process.platform }));
 // ---------- updates: GitHub releases of the public repo ----------
 const UPDATE_REPO = process.env.RS_UPDATE_REPO || (require('../package.json').updateRepo) || '1600miai-cmyk/rare-sniffer';
