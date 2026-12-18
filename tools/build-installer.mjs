@@ -12,9 +12,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const at = (...p) => path.join(root, ...p);
 const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 const run = (exe, args, opts = {}) => execFileSync(exe, args, { cwd: root, stdio: 'inherit', ...opts });
+// Git may change line endings: they must not count as a change.
 const hashOf = (files, salt = '') => {
   const h = createHash('sha256').update(salt);
-  for (const f of files) h.update(path.basename(f)).update(fs.readFileSync(f));
+  for (const f of files) h.update(path.basename(f)).update(fs.readFileSync(f, 'latin1').replace(/\r\n/g, '\n'));
   return h.digest('hex');
 };
 
