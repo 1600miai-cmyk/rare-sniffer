@@ -51,10 +51,13 @@ function prepareScanner() {
   return exe;
 }
 
+// Electron parts this app never loads: WebGPU shaders, and 3D drawn without a graphics card.
+// installer.nsi also deletes them from older installations.
+const UNUSED = ['dxcompiler.dll', 'vk_swiftshader.dll', 'vk_swiftshader_icd.json', 'vulkan-1.dll'];
 // Silent archive holding Electron with our name and icon. Made once, then reused.
 function prepareRuntime(makensis) {
   const script = at('installer', 'runtime.nsi');
-  const key = hashOf([icon, script, at('tools', 'seticon.mjs')], electronVersion).slice(0, 16);
+  const key = hashOf([icon, script, at('tools', 'seticon.mjs')], electronVersion + UNUSED).slice(0, 16);
   const archive = at('dist', 'cache', `runtime-${electronVersion}-${key}.exe`);
   if (fs.existsSync(archive)) { console.log('Electron files: reused'); return archive; }
   console.log('Electron files: compressing (only the first time)');
@@ -62,6 +65,7 @@ function prepareRuntime(makensis) {
   fs.mkdirSync(path.dirname(archive), { recursive: true });
   fs.cpSync(path.join(electronDir, 'dist'), stage, { recursive: true });
   fs.rmSync(path.join(stage, 'resources'), { recursive: true, force: true });
+  for (const f of UNUSED) fs.rmSync(path.join(stage, f));
   for (const f of fs.readdirSync(path.join(stage, 'locales'))) if (f !== 'en-US.pak') fs.rmSync(path.join(stage, 'locales', f));
   const exe = path.join(stage, `${pkg.productName}.exe`);
   fs.renameSync(path.join(stage, 'electron.exe'), exe);

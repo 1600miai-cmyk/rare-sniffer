@@ -47,7 +47,7 @@ function folderSVG() {
 // ---------- shared UI helpers (used by treemap.js too) ----------
 const UI = window.UI = {
   levels: +(localStorage.getItem('rs-levels') || 1), scanning: false, filterText: '', filterOn: true,
-  bytes, count,
+  bytes, count, reveal: (id) => revealItem(id),
   // Hover info lives in a fixed pill (bottom-right), not next to the cursor.
   hideInfo() { $('#info').classList.remove('on'); },
   showInfo(n, total) {
@@ -81,8 +81,8 @@ const UI = window.UI = {
     const head = document.createElement('div'); head.className = 'h'; head.textContent = `${n.n} · ${bytes(n.s)}`; menu.appendChild(head);
     const add = (label, fn, cls) => { const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls; b.onclick = () => { UI.closeMenu(); fn(); }; menu.appendChild(b); };
     if (zoom) add('Zoom into folder', zoom);
-    add(n.d ? 'Open folder' : 'Open file', () => sniff.open(n.i));
-    add('Show in Explorer', () => sniff.reveal(n.i));
+    add(n.d ? 'Open folder' : 'Open file', () => openItem(n));
+    add('Show in Explorer', () => revealItem(n.i));
     add('Copy path', async () => { await sniff.copyPath(n.i); toast('Path copied'); });
     menu.appendChild(document.createElement('hr'));
     add('Move to Recycle Bin…', () => askTrash(n, after), 'danger');
@@ -95,22 +95,6 @@ const UI = window.UI = {
       b.onclick = () => { UI.closeMenu(); uninstallApp(a); };
       head.after(b);
     });
-  },
-  // "+ N small items" at the top of the view: list what is inside.
-  openList(e, rest) {
-    UI.hideInfo();
-    const menu = $('#menu'); menu.innerHTML = '';
-    const head = document.createElement('div'); head.className = 'h'; head.textContent = `${rest.n} · ${bytes(rest.s)}`; menu.appendChild(head);
-    const list = (rest.items || []).slice().sort((a, b) => b.s - a.s).slice(0, 14);
-    for (const n of list) {
-      const b = document.createElement('button'); b.className = 'li';
-      b.innerHTML = '<span></span><em></em>';
-      b.firstChild.textContent = n.n; b.lastChild.textContent = bytes(n.s);
-      b.onclick = () => { UI.closeMenu(); if (n.d && map) map.zoomTo(n.i); else sniff.reveal(n.i); };
-      menu.appendChild(b);
-    }
-    if (!list.length) { const d = document.createElement('div'); d.className = 'h'; d.style.color = '#888'; d.textContent = 'Many tiny files. Zoom into the folder to see them.'; menu.appendChild(d); }
-    UI.placeMenu(e);
   },
 };
 function ago(ms) {
@@ -143,7 +127,6 @@ function closePop(id) {
 }
 // a click anywhere outside a popup closes it (the scrim also covers the draggable title bar)
 $('#scrim').addEventListener('mousedown', (e) => { e.preventDefault(); closeAllPops(); });
-const togglePop = (id) => (isOpen(id) ? closePop(id) : openPop(id));
 function closeAllPops() { Object.keys(POPS).forEach(closePop); }
 
 // ---------- home: drives as folders (+ Apps) ----------
@@ -244,7 +227,7 @@ sniff.on((m) => {
     if (m.done) {
       loadExts();
       UI.scanning = false; body.classList.remove('scanning');
-      $('#status-text').textContent = `Done in ${secs(m.elapsed)} · ${t}${m.errors ? ` · ${count(m.errors)} not readable` : ''}`;
+      lastScan = m; showTotals(m);
       refreshAll();
     } else {
       $('#status-text').textContent = `${m.paused ? 'Paused' : 'Scanning'} · ${t} · ${secs(m.elapsed)}`;
@@ -253,6 +236,11 @@ sniff.on((m) => {
   }
 });
 function refreshAll() { if (map) map.refresh(); }
+let lastScan = null;
+function showTotals({ files, dirs, bytes: size }) {
+  const { elapsed, errors } = lastScan;
+  $('#status-text').textContent = `Done in ${secs(elapsed)} · ${count(files)} files · ${count(dirs)} folders · ${bytes(size)}${errors ? ` · ${count(errors)} not readable` : ''}`;
+}
 
 // Breadcrumb pills in the top bar (root first).
 function setCrumbs(list) {
@@ -278,15 +266,6 @@ $('#fwd').onclick = () => { if (map) map.forward(); };
 
 let resizeTimer;
 window.addEventListener('resize', () => { if (!map) return; map.resize(); clearTimeout(resizeTimer); resizeTimer = setTimeout(() => map.refresh(), 150); });
-
-// Magnetic buttons (skill recipe 1): follow the pointer a little, settle back on leave.
-function magnetic(btn, pull = 0.22) {
-  const X = createSpring(0, 'follow'), Y = createSpring(0, 'follow');
-  let running = false;
-  const run = () => { if (running) return; running = true; runSprings((dt) => { btn.style.translate = `${X.step(dt).toFixed(2)}px ${Y.step(dt).toFixed(2)}px`; running = !(X.settled() && Y.settled()); return running; }); };
-  btn.addEventListener('pointermove', (e) => { const r = btn.getBoundingClientRect(); X.set((e.clientX - r.left - r.width / 2) * pull, 'follow'); Y.set((e.clientY - r.top - r.height / 2) * pull, 'follow'); run(); });
-  btn.addEventListener('pointerleave', () => { X.set(0, 'settle'); Y.set(0, 'settle'); run(); });
-}
 
 // ---------- confirmation page (Recycle Bin) ----------
 let confirmResolve = null;
@@ -326,11 +305,14 @@ async function askTrash(n, after) {
     yes: 'Move to Recycle Bin',
   });
   if (!ok) return;
+  const scanned = rootPath;
   const r = await sniff.trash(n.i);
   if (r.ok) {
     toast(`${bytes(n.s)} moved to the Recycle Bin`);
     refreshAll(); if (after && after !== refreshAll) after();
-    refreshRecycle();
+    refreshRecycle(); syncBin();
+    const s = await syncCells(r.dir, 1);
+    if (s && !s.found && rootPath === scanned && !UI.scanning) startScan(rootPath); // only when that folder cannot be read alone
   } else toast('Could not move it: ' + r.error);
 }
 
@@ -344,7 +326,7 @@ async function refreshRecycle() {
 }
 $('#rbopen').onclick = async () => { const r = await sniff.rbOpen(); if (!r.ok) toast('Could not open it: ' + r.error); };
 // back from Explorer or from an uninstaller window: the bin and the cells may have changed
-window.addEventListener('focus', () => { if (!map) return; refreshRecycle(); if (!UI.scanning) watchedDirs.forEach(syncCells); });
+window.addEventListener('focus', () => { if (!map) return; refreshRecycle(); if (!UI.scanning) watchedDirs.forEach((levels, dir) => syncCells(dir, levels)); });
 $('#rbbtn').onclick = async () => {
   await refreshRecycle();
   if (!rb.items) { toast('The Recycle Bin is already empty'); return; }
@@ -357,7 +339,7 @@ $('#rbbtn').onclick = async () => {
   $('#rbbtn').classList.add('busy');
   const r = await sniff.rbEmpty();
   $('#rbbtn').classList.remove('busy');
-  if (r.ok) { toast(`${bytes(rb.bytes)} freed`); if (rootPath) startScan(rootPath); } else toast('Could not empty it: ' + r.error);
+  if (r.ok) { toast(`${bytes(rb.bytes)} freed`); syncBin(); } else toast('Could not empty it: ' + r.error);
   refreshRecycle();
 };
 
@@ -693,7 +675,7 @@ async function uninstallApp(a) {
   toast(`Uninstalling ${a.name}…`);
   const r = await sniff.appUninstall(a.id);
   await loadApps(true);
-  if (r.external) { if (a.dir) watchedDirs.add(a.dir); toast('Finish the uninstall in the window that opened'); return; }
+  if (r.external) { if (a.dir) watchedDirs.set(a.dir, Infinity); toast('Finish the uninstall in the window that opened'); return; }
   afterAppChange(a);
   if (!r.stillListed && !r.leftover) { toast(`${a.name} is uninstalled`); return; }
   if (r.stillListed && !r.leftover && !r.ok) { toast('The uninstaller did not finish'); return; }
@@ -724,23 +706,35 @@ async function removeEntry(a) {
   const r = await sniff.appRemoveEntry(a.id);
   toast(r.ok ? 'Removed from the list' : 'Could not remove the entry');
 }
-// The cells follow the disk, no rescan needed. Uninstalls that finish in another program
-// (Steam…) are checked again each time the window gets the focus back.
-const watchedDirs = new Set();
+// The cells follow the disk: only the folder that changed is read again, never the whole drive.
+// Folders opened in Explorer and uninstalls that finish in another program (Steam…) are checked
+// each time the window gets the focus back.
+const watchedDirs = new Map(); // folder -> levels to read
 const syncing = new Map(); // folder -> true when it must be checked again after the current check
-async function syncCells(dir) {
+async function syncCells(dir, levels = Infinity) {
   if (!map) return;
   if (syncing.has(dir)) { syncing.set(dir, true); return; }
   syncing.set(dir, false);
   try {
-    const r = await sniff.prune(dir);
+    const r = await sniff.sync(dir, levels);
     if (r.gone || !r.found) watchedDirs.delete(dir);
-    if (r.freed || r.gone) refreshAll();
+    if (r.found && !UI.scanning) { showTotals(r); refreshAll(); }
+    return r;
   } finally {
     const again = syncing.get(dir); syncing.delete(dir);
-    if (again) syncCells(dir);
+    if (again) syncCells(dir, levels);
   }
 }
+// The Recycle Bin is a folder of the drive too: $Recycle.Bin, then one folder per user, then the items
+const BIN_LEVELS = 2;
+async function syncBin() {
+  if (sniff.platform !== 'win32' || !isDrivePath(rootPath)) return;
+  const r = await syncCells(rootPath.slice(0, 2) + '\\$Recycle.Bin', BIN_LEVELS);
+  if (r && !r.found) syncCells(rootPath, 1);            // Windows just made it
+}
+function watchDir(dir) { if (dir && !watchedDirs.has(dir)) watchedDirs.set(dir, 1); }
+async function openItem(n) { const p = await sniff.open(n.i); if (n.d) watchDir(p); }
+async function revealItem(id) { watchDir(await sniff.reveal(id)); }
 function afterAppChange(a) { refreshRecycle(); if (a.dir) syncCells(a.dir); }
 // ---------- Cleaner: caches and temporary files ----------
 let cleanRows = [], cleaning = false;
@@ -870,7 +864,7 @@ $('#clean-go').onclick = async () => {
     const r = await sniff.cleanRun(picked.map((c) => (cleanPart.has(c.id) ? { id: c.id, only: [...cleanPart.get(c.id).keys()] } : c.id)));
     result = `${bytes(r.bytes)} freed` + (r.skipped ? ` · ${count(r.skipped)} skipped` : '') + (r.busy.length ? ` · ${r.busy.join(', ')} still open` : '');
     toast(result);
-    r.folders.forEach(syncCells);
+    r.folders.forEach((dir) => syncCells(dir));
   } catch { toast('The cleaning did not finish'); }
   cleaning = false; await loadCleaner(result);
 };

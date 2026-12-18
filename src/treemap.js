@@ -417,7 +417,7 @@ class TreeMap {
     c.addEventListener('dblclick', (e) => {
       const [x, y] = this.local(e);
       const h = this.hit(x, y); if (!h) return;
-      if (h.t.kind === 'file') { sniff.reveal(h.t.node.i); return; }
+      if (h.t.kind === 'file') { UI.reveal(h.t.node.i); return; }
       if (h.t.kind === 'dir') this.zoomTo(h.t.node.i);
       else if (h.t.kind === 'rest' && h.t.node.pi !== this.viewId) this.zoomTo(h.t.node.pi);
     });

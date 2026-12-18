@@ -3,8 +3,10 @@
 // keeps the whole tree in memory and answers "view" requests with a pruned
 // subtree that is small enough to draw.
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const { Nodes, DIR, ALIVE } = require('./nodes.js');
 
 const HELPER = process.env.RS_HELPER && fs.existsSync(process.env.RS_HELPER) ? process.env.RS_HELPER : null;
 let child = null;
@@ -14,64 +16,60 @@ const send = (msg) => port.postMessage(msg);
 
 const MAX_DIRS = 64;      // directories read in parallel
 const STAT_CHUNK = 48;    // files stat'ed in parallel per directory
+const HELPER_THREADS = 8; // more threads only wait for each other on the disk (measured on 32)
 
-let names, parent, size, isDir, mtime, used, files, kids, alive, read;
+let nodes;
 let rootId = -1, rootPath = '';
 let queue, qHead, activeDirs, stopped, scanning, started;
-let nFiles, nDirs, nErrors, version;
+let nDirs, nErrors, version;
 let paused = false, pausedAt = 0, pausedMs = 0;
 let filter = null, filterCache = null, ignoreApps = false, ignoreSystem = true, unusedMs = 0;
 
 function reset() {
-  names = []; parent = []; size = []; isDir = []; mtime = []; used = []; files = []; kids = []; alive = []; read = [];
+  nodes = new Nodes(); rootId = -1;
   queue = []; qHead = 0; activeDirs = 0; stopped = false; scanning = false; paused = false; pausedAt = 0; pausedMs = 0;
-  nFiles = 0; nDirs = 0; nErrors = 0; version = 0; filterCache = null;
+  nDirs = 0; nErrors = 0; version = 0; filterCache = null;
 }
 reset();
 
-function addNode(name, p, dir) {
-  const id = names.length;
-  names.push(name); parent.push(p); size.push(0); isDir.push(dir);
-  mtime.push(0); used.push(0); files.push(0); kids.push(dir ? [] : null); alive.push(true); read.push(!dir);
-  if (p >= 0) kids[p].push(id);
-  return id;
-}
-
 function fullPath(id) {
   const parts = [];
-  for (let p = id; p !== rootId; p = parent[p]) parts.push(names[p]);
+  for (let p = id; p !== rootId; p = nodes.parent[p]) parts.push(nodes.name(p));
   parts.push(rootPath);
   return path.join(...parts.reverse());
 }
 
-function addSize(id, s, f) {
-  for (let p = id; p >= 0; p = parent[p]) { size[p] += s; files[p] += f; }
+// Reads the size and dates of files, many at a time. files: [{ id, name }]
+async function statFiles(tree, dir, list) {
+  for (let i = 0; i < list.length; i += STAT_CHUNK) {
+    const stats = await Promise.all(list.slice(i, i + STAT_CHUNK).map((x) => fs.promises.lstat(path.join(dir, x.name)).catch(() => null)));
+    if (tree !== nodes) return;              // another scan started
+    stats.forEach((st, k) => {
+      const { id } = list[i + k];
+      if (!nodes.isAlive(id)) return;
+      if (!st) { nErrors++; return; }        // locked or gone meanwhile: keep what is known
+      nodes.setDates(id, st.mtimeMs, Math.max(st.mtimeMs, st.atimeMs || 0, st.birthtimeMs || 0));
+      if (st.size !== nodes.size[id]) nodes.addSize(id, st.size - nodes.size[id], 0);
+    });
+  }
 }
+function addFile(name, p) { const id = nodes.add(name, p, false); nodes.addSize(id, 0, 1); return id; }
 
 async function readDir(id) {
-  const dir = fullPath(id);
+  const tree = nodes, dir = fullPath(id);
   let entries;
   try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); }
-  catch { nErrors++; read[id] = true; return; }
-  const fileIds = [];
+  catch { if (tree === nodes) { nErrors++; nodes.setRead(id); } return; }
+  if (stopped || tree !== nodes) return;
+  const found = [];
   for (const e of entries) {
-    if (stopped) return;
     if (e.isSymbolicLink()) continue;           // skip links / junctions
-    if (e.isDirectory()) { queue.push(addNode(e.name, id, true)); nDirs++; }
-    else if (e.isFile()) fileIds.push(addNode(e.name, id, false));
+    if (e.isDirectory()) { queue.push(nodes.add(e.name, id, true)); nDirs++; }
+    else if (e.isFile()) found.push({ id: addFile(e.name, id), name: e.name });
   }
-  for (let i = 0; i < fileIds.length && !stopped; i += STAT_CHUNK) {
-    await Promise.all(fileIds.slice(i, i + STAT_CHUNK).map(async (fid) => {
-      try {
-        const st = await fs.promises.lstat(path.join(dir, names[fid]));
-        mtime[fid] = st.mtimeMs; used[fid] = Math.max(st.mtimeMs, st.atimeMs || 0, st.birthtimeMs || 0);
-        addSize(fid, st.size, 1);
-      } catch { nErrors++; addSize(fid, 0, 1); }
-      nFiles++;
-    }));
-  }
-  read[id] = true;
-  version++;
+  await statFiles(tree, dir, found);
+  if (tree !== nodes) return;
+  nodes.setRead(id); version++;
 }
 
 // Pause: the JS walker stops taking new folders; the native helper blocks on its full output pipe.
@@ -88,7 +86,9 @@ function pump() {
   while (!stopped && activeDirs < MAX_DIRS && qHead < queue.length) {
     const id = queue[qHead++];
     activeDirs++;
+    const tree = nodes;
     readDir(id).finally(() => {
+      if (tree !== nodes) return;            // another scan started
       activeDirs--;
       if (stopped) return;
       if (qHead >= queue.length && activeDirs === 0) finish();
@@ -99,13 +99,14 @@ function pump() {
 }
 
 let progressTimer = null;
+const totals = () => ({ files: rootId < 0 ? 0 : nodes.files[rootId], dirs: nDirs, bytes: rootId < 0 ? 0 : nodes.size[rootId] });
 const scanWaiters = []; // resolved when the running scan ends
 function progress(done = false) {
-  send({ type: 'progress', files: nFiles, dirs: nDirs, bytes: rootId >= 0 ? size[rootId] : 0,
+  send({ type: 'progress', ...totals(),
     errors: nErrors, done, paused, elapsed: (paused ? pausedAt : Date.now()) - started - pausedMs, version });
 }
 function finish() {
-  scanning = false; clearInterval(progressTimer); version++; progress(true);
+  scanning = false; clearInterval(progressTimer); nodes.trim(); filterCache = null; version++; progress(true);
   scanWaiters.splice(0).forEach((go) => go());
 }
 
@@ -114,7 +115,7 @@ function startScan(p) {
   if (child) { try { child.kill(); } catch {} child = null; }
   reset();
   rootPath = path.resolve(p);
-  rootId = addNode(rootPath, -1, true);
+  rootId = nodes.add(rootPath, -1, true);
   IS_WIN_DRIVE = process.platform === 'win32' && /^[a-z]:\\?$/i.test(rootPath);
   queue.push(rootId); nDirs = 1;
   scanning = true; started = Date.now();
@@ -127,39 +128,56 @@ function startScan(p) {
 // listing, the way WinDirStat does it. Records arrive in id order, so the ids
 // we assign here match the helper's.
 function nativeScan() {
-  const me = child = spawn(HELPER, [rootPath], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-  let rest = '';
+  const threads = process.env.GOMAXPROCS || String(Math.min(HELPER_THREADS, os.availableParallelism()));
+  const me = child = spawn(HELPER, [rootPath], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, GOMAXPROCS: threads } });
+  let rest = null;
   let failed = false;
-  me.stdout.setEncoding('utf8');
   me.stdout.on('data', (chunk) => {
     if (me !== child) return;
-    const lines = (rest + chunk).split('\n');
-    rest = lines.pop();
-    for (const line of lines) {
-      const c = line.charCodeAt(0);
-      if (c === 70) { // F parent size mtime used name
-        const a = line.indexOf('\t', 2), b = line.indexOf('\t', a + 1), d = line.indexOf('\t', b + 1), u = line.indexOf('\t', d + 1);
-        const p = +line.slice(2, a);
-        const id = addNode(line.slice(u + 1), p, false);
-        const sz = +line.slice(a + 1, b);
-        mtime[id] = +line.slice(b + 1, d); used[id] = +line.slice(d + 1, u);
-        addSize(id, sz, 1); nFiles++;
-      } else if (c === 68) { // D parent mtime name
-        const a = line.indexOf('\t', 2), b = line.indexOf('\t', a + 1);
-        const id = addNode(line.slice(b + 1), +line.slice(2, a), true);
-        mtime[id] = +line.slice(a + 1, b); nDirs++;
-      } else if (c === 82) { read[+line.slice(2)] = true; }
-      else if (c === 69) { nErrors++; read[+line.slice(2)] = true; }
-    }
+    const buf = rest ? Buffer.concat([rest, chunk]) : chunk;
+    const used = readRecords(buf);
+    rest = used < buf.length ? buf.subarray(used) : null;
     version++;
   });
   me.on('error', () => { failed = true; });
   me.on('close', () => {
     if (me !== child) return;
     child = null;
-    if (failed && names.length <= 1) { pump(); return; } // fallback: JS walker
+    if (failed && nodes.length <= 1) { pump(); return; } // fallback: JS walker
     if (!stopped) finish();
   });
+}
+
+// Reads the complete lines of a chunk straight from its bytes. Returns where the unfinished line starts.
+const TAB = 9, NEWLINE = 10, MINUS = 45, ZERO = 48, REC = { D: 68, E: 69, F: 70, R: 82 };
+function readRecords(buf) {
+  const end = buf.lastIndexOf(NEWLINE) + 1;
+  let at = 0;
+  const number = () => {                     // next number, and the tab or line end after it
+    const minus = buf[at] === MINUS; if (minus) at++;
+    let n = 0;
+    for (let c = buf[at]; c !== TAB && c !== NEWLINE; c = buf[++at]) n = n * 10 + c - ZERO;
+    at++;
+    return minus ? -n : n;
+  };
+  // The files of a folder arrive together: its ancestors are updated once, not once per file.
+  let dir = -1, bytes = 0, count = 0;
+  const flush = () => { if (count) nodes.addSize(dir, bytes, count); bytes = 0; count = 0; };
+  while (at < end) {
+    const kind = buf[at]; at += 2;
+    const p = number();                      // the parent, or the folder itself for R and E
+    if (kind === REC.F || kind === REC.D) {
+      const size = kind === REC.F ? number() : 0, changed = number(), opened = kind === REC.F ? number() : changed;
+      const from = at; at = buf.indexOf(NEWLINE, from) + 1;
+      const id = nodes.addBytes(buf, from, at - 1, p, kind === REC.D);
+      nodes.setDates(id, changed, opened);
+      if (kind === REC.D) { nDirs++; continue; }
+      if (p !== dir) { flush(); dir = p; }
+      nodes.size[id] = size; nodes.files[id] = 1; bytes += size; count++;
+    } else { if (kind === REC.E) nErrors++; nodes.setRead(p); }
+  }
+  flush();
+  return end;
 }
 
 // ---------- filter ----------
@@ -174,12 +192,6 @@ function ageUnit(u) {
   if (/^(y|a|years?|ans?)$/.test(u)) return 365 * DAY;
   return null;
 }
-function extOf(name) {
-  const k = name.lastIndexOf('.');
-  if (k <= 0) return '';
-  const e = name.slice(k + 1).toLowerCase();
-  return e.length > 12 || /\s/.test(e) ? '' : e;
-}
 // spec: { text, deny: [ext...], ignoreApps }
 function makeFilter(spec) {
   if (typeof spec === 'string') spec = { text: spec };
@@ -190,35 +202,36 @@ function makeFilter(spec) {
   const deny = new Set(spec.deny || []);
   const allow = Array.isArray(spec.allow) ? new Set(spec.allow) : null;
   if (!rule && !deny.size && !allow) return null;
-  return (i) => {
-    const e = extOf(names[i]);
-    return (!allow || allow.has(e)) && (!deny.size || !deny.has(e)) && (!rule || rule(i));
+  const wanted = new Map();
+  const extOk = (n) => {                     // answered once per extension
+    let ok = wanted.get(n);
+    if (ok === undefined) { const e = nodes.exts[n]; ok = (!allow || allow.has(e)) && !deny.has(e); wanted.set(n, ok); }
+    return ok;
   };
+  return { ext: allow || deny.size ? extOk : null, rule };
 }
 
 // Installed apps ("ignore installed apps") and Windows system files ("ignore Windows files").
 const APP_ROOT = new Set(['program files', 'program files (x86)', 'programdata']);
 const SYS_ROOT = new Set(['windows', 'pagefile.sys', 'hiberfil.sys', 'swapfile.sys', 'dumpstack.log', 'dumpstack.log.tmp', 'system volume information', 'recovery', 'boot', 'bootmgr', '$winreagent', '$windows.~bt', '$windows.~ws', '$sysreset', '$recycle.bin', 'config.msi']);
-function isSystem(i) { return parent[i] === rootId && IS_WIN_DRIVE && SYS_ROOT.has(names[i].toLowerCase()); }
+const nameOf = (i) => nodes.name(i).toLowerCase();
+function isSystem(i) { return nodes.parent[i] === rootId && IS_WIN_DRIVE && SYS_ROOT.has(nameOf(i)); }
+const APP_DIR_LENGTHS = new Set(['windowsapps', 'programs'].map((n) => n.length));
 function isAppDir(i) {
-  const n = names[i].toLowerCase();
-  if (parent[i] === rootId && APP_ROOT.has(n)) return true;
+  const p = nodes.parent[i];
+  if (p !== rootId && !APP_DIR_LENGTHS.has(nodes.nameLength(i))) return false; // the name is only read when it can match
+  const n = nameOf(i);
+  if (p === rootId && APP_ROOT.has(n)) return true;
   if (n === 'windowsapps') return true;
-  if (n === 'programs' && parent[i] >= 0 && names[parent[i]].toLowerCase() === 'local') {
-    const g = parent[parent[i]]; return g >= 0 && names[g].toLowerCase() === 'appdata';
-  }
-  return false;
+  if (n !== 'programs' || p < 0 || nameOf(p) !== 'local') return false;
+  const g = nodes.parent[p]; return g >= 0 && nameOf(g) === 'appdata';
 }
 
 function extStats() {
-  const m = new Map();
-  for (let i = 0; i < names.length; i++) {
-    if (isDir[i] || !alive[i]) continue;
-    const e = extOf(names[i]);
-    const o = m.get(e) || { e, s: 0, c: 0 };
-    o.s += size[i]; o.c++; m.set(e, o);
-  }
-  return [...m.values()].sort((a, b) => b.s - a.s).slice(0, 400);
+  const ext = nodes.allExts(), { flags, size } = nodes;
+  const s = new Float64Array(nodes.exts.length), c = new Int32Array(nodes.exts.length);
+  for (let i = 0; i < nodes.length; i++) if ((flags[i] & (DIR | ALIVE)) === ALIVE) { s[ext[i]] += size[i]; c[ext[i]]++; }
+  return nodes.exts.map((e, n) => ({ e, s: s[n], c: c[n] })).filter((x) => x.c).sort((a, b) => b.s - a.s).slice(0, 400);
 }
 
 function buildFilter(text) {
@@ -229,14 +242,14 @@ function buildFilter(text) {
     if (m && (m[3] === '' || UNITS[m[3].toLowerCase()])) {
       const v = parseFloat(m[2].replace(',', '.')) * (UNITS[m[3].toLowerCase()] || 1);
       const op = m[1];
-      conds.push((i) => op === '>' ? size[i] > v : op === '>=' ? size[i] >= v : op === '<' ? size[i] < v : size[i] <= v);
+      conds.push((i) => { const x = nodes.size[i]; return op === '>' ? x > v : op === '>=' ? x >= v : op === '<' ? x < v : x <= v; });
       continue;
     }
     m = t.match(/^(?:age|âge|modif\w*)\s*([<>])\s*([\d.,]+)\s*([a-zé]+)$/i);
     if (m && ageUnit(m[3])) {
       const ms = parseFloat(m[2].replace(',', '.')) * ageUnit(m[3]);
       const op = m[1]; const now = Date.now();
-      conds.push((i) => op === '<' ? now - mtime[i] < ms : now - mtime[i] > ms);
+      conds.push((i) => { const age = now - nodes.changed[i] * 1000; return op === '<' ? age < ms : age > ms; });
       continue;
     }
     let neg = false;
@@ -246,10 +259,15 @@ function buildFilter(text) {
     const re = /[*?]/.test(t) ? new RegExp('^' + esc + '$', 'i') : new RegExp(esc, 'i');
     (neg ? excl : nameRe).push(re);
   }
+  const nameOk = (n) => !excl.some((re) => re.test(n)) && (!nameRe.length || nameRe.some((re) => re.test(n)));
+  const YES = 1, NO = 2;
+  let tree = null, seen = null;              // the answer for each name, kept while the scan goes on
   return (i) => {
-    const n = names[i];
-    for (const re of excl) if (re.test(n)) return false;
-    if (nameRe.length && !nameRe.some((re) => re.test(n))) return false;
+    if (nameRe.length || excl.length) {
+      if (tree !== nodes || seen.length <= i) { const old = tree === nodes ? seen : null; tree = nodes; seen = new Uint8Array(nodes.parent.length); if (old) seen.set(old); }
+      if (!seen[i]) seen[i] = nameOk(nodes.name(i)) ? YES : NO;
+      if (seen[i] === NO) return false;
+    }
     for (const c of conds) if (!c(i)) return false;
     return true;
   };
@@ -259,26 +277,30 @@ function buildFilter(text) {
 // reverse pass aggregates everything in O(n).
 let IS_WIN_DRIVE = false;
 function effective() {
-  if (!filter && !ignoreApps && !(ignoreSystem && IS_WIN_DRIVE) && !unusedMs) return null;
-  if (filterCache && filterCache.version === version && filterCache.n === names.length) return filterCache;
-  const n = names.length;
-  const s = new Float64Array(n), f = new Float64Array(n);
-  let ex = null;
-  if (ignoreApps || (ignoreSystem && IS_WIN_DRIVE)) { // ids are parent-before-child: one forward pass marks whole subtrees
-    ex = new Uint8Array(n);
+  const byRoot = ignoreSystem && IS_WIN_DRIVE;
+  if (!filter && !ignoreApps && !byRoot && !unusedMs) return null;
+  const n = nodes.length;
+  if (filterCache && filterCache.version === version && filterCache.n === n) return filterCache;
+  // the same arrays serve again: no new memory at each refresh
+  const room = filterCache && filterCache.s.length >= n ? filterCache : { s: new Float64Array(nodes.parent.length), f: new Int32Array(nodes.parent.length), ex: new Uint8Array(nodes.parent.length) };
+  const { s, f, ex } = room;
+  s.fill(0); f.fill(0);
+  const { parent, flags, size, changed, opened } = nodes;
+  if (byRoot || ignoreApps) { // ids are parent-before-child: one forward pass marks whole subtrees
     for (let i = 0; i < n; i++) {
       const p = parent[i];
-      ex[i] = (p >= 0 && ex[p]) || (ignoreApps && isDir[i] && isAppDir(i)) || (ignoreSystem && isSystem(i)) ? 1 : 0;
+      ex[i] = (p >= 0 && ex[p]) || (ignoreApps && (flags[i] & DIR) && isAppDir(i)) || (byRoot && p === rootId && isSystem(i)) ? 1 : 0;
     }
-  }
-  const cut = unusedMs ? Date.now() - unusedMs : 0;
+  } else ex.fill(0);
+  const cut = unusedMs ? (Date.now() - unusedMs) / 1000 : 0;
+  const extOk = filter && filter.ext, rule = filter && filter.rule, ext = extOk ? nodes.allExts() : null;
   for (let i = n - 1; i >= 0; i--) {
-    if (!alive[i]) continue;
-    if (!isDir[i] && !(ex && ex[i]) && (!cut || (used[i] || mtime[i]) < cut) && (!filter || filter(i))) { s[i] = size[i]; f[i] = 1; }
+    if (!(flags[i] & ALIVE)) continue;
+    if (!(flags[i] & DIR) && !ex[i] && (!cut || (opened[i] || changed[i]) < cut) && (!extOk || extOk(ext[i])) && (!rule || rule(i))) { s[i] = size[i]; f[i] = 1; }
     const p = parent[i];
     if (p >= 0) { s[p] += s[i]; f[p] += f[i]; }
   }
-  filterCache = { version, n, s, f };
+  filterCache = { version, n, s, f, ex };
   return filterCache;
 }
 
@@ -286,114 +308,132 @@ function effective() {
 function view({ reqId, id, minFrac, maxNodes, maxDepth, expand, restOf, auto }) {
   const open = new Set(expand || []);
   if (rootId < 0) return send({ type: 'view', reqId, tree: null });
-  if (id == null || id < 0 || !alive[id]) id = rootId;
+  if (id == null || id < 0 || !nodes.isAlive(id)) id = rootId;
   const eff = effective();
-  const S = eff ? (i) => eff.s[i] : (i) => size[i];
-  const F = eff ? (i) => eff.f[i] : (i) => files[i];
+  const S = eff ? (i) => eff.s[i] : (i) => nodes.size[i];
+  const F = eff ? (i) => eff.f[i] : (i) => nodes.files[i];
   let budget = maxNodes || 12000;
   const min = Math.max(1, S(id) * (minFrac || 0));
   const AUTO = auto == null ? 3 : auto; // levels shown automatically inside an opened block (SpaceSniffer-like)
 
+  const bySize = (a, b) => S(b) - S(a);
   // extra: levels still allowed below an opened block. leaf: no children at all (inside a "small items" view)
   function build(i, depth, min, extra, leaf) {
     budget--;
-    const node = { i, n: names[i], s: S(i), d: isDir[i] ? 1 : 0 };
-    if (isDir[i]) {
+    const dir = nodes.isDir(i);
+    const node = { i, n: nodes.name(i), s: S(i), d: dir ? 1 : 0 };
+    if (dir) {
       node.f = F(i);
-      if (scanning && !read[i]) node.p = 1; // not read yet
-      const list = kids[i];
+      if (scanning && !nodes.isRead(i)) node.p = 1; // not read yet
       if (leaf) return node;
       if (i === restOf && open.has(i)) { // "+ N small items" opened in place: every small entry, no further grouping
         const lim = Math.min(min, S(i) * 0.004);
-        list.sort((a, b) => S(b) - S(a));
-        const c = [];
-        for (const k of list) { if (!alive[k]) continue; const ks = S(k); if (ks > 0 && ks < lim && c.length < 800) c.push(build(k, depth + 1, 0, 0, true)); }
+        const small = nodes.kids(i).filter((k) => S(k) > 0 && S(k) < lim).sort(bySize).slice(0, 800);
+        const c = small.map((k) => build(k, depth + 1, 0, 0, true));
         if (c.length) node.c = c;
         node.ro = 1;
         return node;
       }
-      if (list.length && (depth < (maxDepth || 24) || open.has(i) || extra > 0)) {
+      if (nodes.first[i] >= 0 && (depth < (maxDepth || 24) || open.has(i) || extra > 0)) {
         if (open.has(i)) min = Math.min(min, S(i) * 0.004);
         const next = open.has(i) ? AUTO : Math.max(0, extra - 1);
-        list.sort((a, b) => S(b) - S(a));
-        const c = [];
+        const c = [], big = [];
         let restS = 0, restN = 0;
-        for (const k of list) {
-          if (!alive[k]) continue;
+        for (const k of nodes.kids(i)) {
           const ks = S(k);
           if (ks <= 0) continue;
+          if (ks >= min) big.push(k); else { restS += ks; restN++; } // only the big ones need sorting
+        }
+        for (const k of big.sort(bySize)) {
+          const ks = S(k);
           // a folder that fills most of the view opens by itself (SpaceSniffer goes straight in)
           const nx = depth === 0 && ks >= S(i) * 0.45 ? Math.max(1, AUTO) : next;
-          if (ks >= min && budget > 0) c.push(build(k, depth + 1, min, nx, false));
+          if (budget > 0) c.push(build(k, depth + 1, min, nx, false));
           else { restS += ks; restN++; }
         }
         if (c.length) node.c = c;
         if (restS > 0) { node.rs = restS; node.rn = restN; }
       }
     } else {
-      node.m = mtime[i]; node.u = used[i] || mtime[i];
+      node.m = nodes.changed[i] * 1000; node.u = (nodes.opened[i] || nodes.changed[i]) * 1000;
     }
     return node;
   }
   const tree = build(id, 0, min, 0, false);
   const crumbs = [];
-  for (let p = id; p >= 0; p = parent[p]) crumbs.unshift({ i: p, n: p === rootId ? rootPath : names[p] });
+  for (let p = id; p >= 0; p = nodes.parent[p]) crumbs.unshift({ i: p, n: p === rootId ? rootPath : nodes.name(p) });
   send({ type: 'view', reqId, tree, crumbs, path: fullPath(id), version });
 }
 
 function remove(id) {
-  if (id === rootId || !alive[id]) return;
-  const s = size[id], f = files[id];
-  addSize(parent[id], -s, -f);
-  const sib = kids[parent[id]]; const k = sib.indexOf(id); if (k >= 0) sib.splice(k, 1);
-  const stack = [id];
-  while (stack.length) { const x = stack.pop(); alive[x] = false; for (const k of kids[x] || []) stack.push(k); }
+  if (id === rootId || !nodes.isAlive(id)) return;
+  nDirs -= nodes.remove(id);
   version++;
 }
 
-// ---------- cells follow the disk after an uninstall ----------
-// Known folder for a disk path (Windows paths ignore case), or -1. The scanned root itself never matches.
+// ---------- the cells follow the disk: one folder is read again, not the whole drive ----------
+const DEEP_FILES = 20000;  // a folder with more files is read at its first level only
+const DIRS_AT_ONCE = 8;
+// Known folder for a disk path (Windows paths ignore case), or -1
 function findDir(p) {
   if (rootId < 0 || !p) return -1;
   const rel = path.relative(rootPath.toLowerCase(), path.resolve(p).toLowerCase());
-  if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return -1;
+  if (!rel) return rootId;
+  if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return -1;
   let id = rootId;
   for (const part of rel.split(path.sep)) {
-    const next = kids[id].find((k) => alive[k] && isDir[k] && names[k].toLowerCase() === part);
+    const next = nodes.kids(id).find((k) => nodes.isDir(k) && nodes.name(k).toLowerCase() === part);
     if (next === undefined) return -1;
     id = next;
   }
   return id;
 }
-// Removes the entries under `id` that are no longer on the disk.
-async function pruneDir(id) {
-  const scan = names; // replaced when another scan starts: its ids mean something else
-  let onDisk;
-  try { onDisk = new Set(await fs.promises.readdir(fullPath(id))); }
+// Compares a folder with the disk: gone items leave, new ones come in, sizes follow.
+// levels: how many levels of known folders to read. New folders are always read entirely.
+async function syncDir(id, levels) {
+  const tree = nodes, dir = fullPath(id);
+  let entries;
+  try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); }
   catch (err) {
-    if (names === scan && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) remove(id);
+    if (tree === nodes && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) remove(id);
     return; // not readable: keep what we know
   }
-  if (names !== scan || !alive[id]) return;
-  for (const k of kids[id].slice()) {
-    if (names !== scan) return;
-    const exact = !names[k].includes('\uFFFD'); // a name the helper could not encode cannot be compared
-    if (exact && !onDisk.has(names[k])) remove(k);
-    else if (isDir[k]) await pruneDir(k);
+  if (tree !== nodes || !nodes.isAlive(id)) return;
+  const known = new Map(nodes.kids(id).map((k) => [nodes.name(k), k]));
+  const found = [], dirs = [];
+  for (const e of entries) {
+    const name = e.name.toWellFormed();
+    const k = known.get(name); known.delete(name);
+    // links are not followed; a known one stays, OneDrive files look like links here
+    if (name.includes('\uFFFD') || e.isSymbolicLink() || !(e.isDirectory() || e.isFile())) continue;
+    const isDir = e.isDirectory(), same = k !== undefined && nodes.isDir(k) === isDir;
+    if (k !== undefined && !same) remove(k);
+    if (!isDir) { found.push({ id: same ? k : addFile(name, id), name }); continue; }
+    if (same) { if (levels > 1) dirs.push([k, levels - 1]); continue; }
+    nDirs++; dirs.push([nodes.add(name, id, true), Infinity]);
   }
+  // what is left is no longer on the disk, except names that could not be read exactly
+  for (const [name, k] of known) if (!name.includes('\uFFFD')) remove(k);
+  nodes.setRead(id); version++;
+  await statFiles(tree, dir, found);
+  if (tree !== nodes) return;
+  version++;                                 // a page drawn meanwhile kept the old sizes
+  for (let i = 0; i < dirs.length && tree === nodes; i += DIRS_AT_ONCE) await Promise.all(dirs.slice(i, i + DIRS_AT_ONCE).map(([k, l]) => syncDir(k, l)));
 }
-async function prune({ reqId, path: dir }) {
+let syncing = Promise.resolve(); // one at a time: two readings of one folder would add its files twice
+function sync(m) { syncing = syncing.then(() => syncNow(m)).catch((err) => send({ type: 'sync', reqId: m.reqId, found: false, gone: false, freed: 0, error: String(err.message || err) })); }
+async function syncNow({ reqId, path: dir, levels = 1, limit = DEEP_FILES }) {
   if (scanning) await new Promise((go) => scanWaiters.push(go));
-  const scan = names, id = findDir(dir);
-  if (id < 0) return send({ type: 'prune', reqId, found: false, gone: false, freed: 0 });
-  const before = size[id];
-  try {
-    await fs.promises.access(rootPath); // unplugged drive: nothing was deleted, keep the cells
-    if (names === scan) await pruneDir(id);
-  } catch { /* answer with what was updated so far */ }
-  if (names !== scan) return send({ type: 'prune', reqId, found: false, gone: false, freed: 0 });
-  const gone = !alive[id];
-  send({ type: 'prune', reqId, found: true, gone, freed: gone ? before : before - size[id] });
+  const tree = nodes, id = findDir(dir);
+  const answer = (found, gone, freed) => send({ type: 'sync', reqId, found, gone, freed, ...totals() });
+  if (id < 0) return answer(false, false, 0);
+  const before = nodes.size[id];
+  // unplugged drive: nothing was deleted, keep the cells
+  if (!(await fs.promises.access(rootPath).then(() => true, () => false))) return answer(true, false, 0);
+  if (tree === nodes) await syncDir(id, nodes.files[id] <= limit ? Infinity : levels);
+  if (tree !== nodes) return answer(false, false, 0);
+  const gone = !nodes.isAlive(id);
+  answer(true, gone, gone ? before : before - nodes.size[id]);
 }
 
 port.on('message', (e) => {
@@ -406,8 +446,8 @@ port.on('message', (e) => {
     case 'exts': send({ type: 'exts', reqId: m.reqId, list: extStats() }); break;
     case 'view': view(m); break;
     case 'remove': remove(m.id); break;
-    case 'prune': prune(m); break;
-    case 'sys': { let sys = false; for (let p = m.id; p >= 0 && p !== rootId; p = parent[p]) if (isSystem(p) || (isDir[p] && isAppDir(p))) { sys = isSystem(p) ? 'system' : 'app'; break; } send({ type: 'sys', reqId: m.reqId, sys }); break; }
-    case 'path': send({ type: 'path', reqId: m.reqId, path: alive[m.id] ? fullPath(m.id) : null }); break;
+    case 'sync': sync(m); break;
+    case 'sys': { let sys = false; for (let p = m.id; p >= 0 && p !== rootId; p = nodes.parent[p]) if (isSystem(p) || (nodes.isDir(p) && isAppDir(p))) { sys = isSystem(p) ? 'system' : 'app'; break; } send({ type: 'sys', reqId: m.reqId, sys }); break; }
+    case 'path': send({ type: 'path', reqId: m.reqId, path: nodes.isAlive(m.id) ? fullPath(m.id) : null }); break;
   }
 });
