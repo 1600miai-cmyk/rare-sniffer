@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
+const { nameFiles } = require('./cleaner-names.js');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CHROMIUM = ['Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache'];
@@ -25,7 +26,7 @@ const CATEGORIES = [
   { id: 'firefox', group: 'Browsers', name: 'Firefox', note: 'Web cache', local: ['Mozilla/Firefox/Profiles/*/cache2', 'Mozilla/Firefox/Profiles/*/startupCache'], exe: 'firefox.exe', on: true },
   { id: 'discord', group: 'Apps and games', name: 'Discord', note: 'Images and videos already seen', roaming: electron('discord'), exe: 'discord.exe', on: true },
   { id: 'vscode', group: 'Apps and games', name: 'Visual Studio Code', note: 'App cache', roaming: [...electron('Code'), 'Code/CachedData'], exe: 'code.exe', on: true },
-  { id: 'shaders', group: 'Apps and games', name: 'Game shader cache', note: 'Games rebuild it: first launch can be slower', local: ['D3DSCache', 'NVIDIA/DXCache', 'NVIDIA/GLCache', 'AMD/DxCache', 'AMD/DxcCache'], on: false },
+  { id: 'shaders', group: 'Apps and games', name: 'Graphics cache', note: 'Made by games and apps: next launch can be slower', local: ['D3DSCache', 'NVIDIA/DXCache', 'NVIDIA/GLCache', 'AMD/DxCache', 'AMD/DxcCache'], on: false },
 ];
 
 const isRealDir = async (p) => { try { return (await fs.promises.lstat(p)).isDirectory(); } catch { return false; } };
@@ -87,6 +88,7 @@ async function walk(dir, { minAge = 0, whole, now, erase }, sum) {
     } else if (st.isFile() && old) {
       if (erase) { try { await fs.promises.unlink(p); } catch { sum.skipped++; continue; } }
       sum.bytes += st.size; sum.files++;
+      if (sum.list) sum.list.push({ path: p, bytes: st.size });
     }
   }
 }
@@ -126,4 +128,19 @@ async function clean(ids, { env = process.env, now = Date.now(), running } = {})
   return total;
 }
 
-module.exports = { measure, clean, CATEGORIES };
+const MAX_DETAILS = 100;
+// What one category would delete, grouped under readable names. Reads only.
+async function details(id, { env = process.env, now = Date.now() } = {}) {
+  const cat = CATEGORIES.find((c) => c.id === id);
+  if (!cat) return { items: [], more: 0, moreBytes: 0 };
+  const files = [];
+  for (const folder of await foldersOf(cat, env)) {
+    const sum = { bytes: 0, files: 0, skipped: 0, list: [] };
+    await walk(folder, { minAge: cat.minAge, whole: cat.whole, now, erase: false }, sum);
+    for (const f of sum.list) files.push({ ...f, folder });
+  }
+  const items = await nameFiles(files, cat), rest = items.slice(MAX_DETAILS);
+  return { items: items.slice(0, MAX_DETAILS), more: rest.length, moreBytes: rest.reduce((t, i) => t + i.bytes, 0) };
+}
+
+module.exports = { measure, clean, details, CATEGORIES };

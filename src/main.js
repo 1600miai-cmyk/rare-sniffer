@@ -132,6 +132,7 @@ ipcMain.handle('rb-open', () => new Promise((resolve) => {
 }));
 // Fast cleaner: the page only sends category ids, the folders are fixed in cleaner.js
 ipcMain.handle('clean-measure', () => cleaner.measure());
+ipcMain.handle('clean-details', (_e, id) => cleaner.details(String(id)));
 ipcMain.handle('clean-run', (_e, ids) => cleaner.clean(Array.isArray(ids) ? ids : []));
 ipcMain.handle('prune', (_e, dir) => ask({ type: 'prune', path: String(dir || '') }));
 ipcMain.handle('app-info', () => ({ version: app.getVersion(), packaged: app.isPackaged, platform: process.platform }));

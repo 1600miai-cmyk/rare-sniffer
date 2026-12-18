@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('sniff', {
   rbEmpty: () => ipcRenderer.invoke('rb-empty'),
   rbOpen: () => ipcRenderer.invoke('rb-open'),
   cleanMeasure: () => ipcRenderer.invoke('clean-measure'),
+  cleanDetails: (id) => ipcRenderer.invoke('clean-details', id),
   cleanRun: (ids) => ipcRenderer.invoke('clean-run', ids),
   prune: (dir) => ipcRenderer.invoke('prune', dir),
   appInfo: () => ipcRenderer.invoke('app-info'),
