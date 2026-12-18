@@ -61,8 +61,8 @@ body.scanning #rescan { display: none; }
 /* scan % — fixed width, whole numbers: nothing jumps */
 #pct { flex: none; display: flex; align-items: center; gap: 9px; height: 31px; padding: 0 12px; border-radius: 999px; background: #151515; box-shadow: inset 0 0 0 1px #2a2a2a; font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; color: #fff; white-space: nowrap; }
 #pct-n { display: inline-block; width: 4ch; text-align: right; }
-#pct i { display: block; width: 46px; height: 4px; border-radius: 4px; background: #2e2e2e; overflow: hidden; }
-#pct i b { display: block; height: 100%; width: 100%; background: #fff; border-radius: 4px; transform-origin: left; transform: scaleX(0); }
+#pct i { display: block; width: 46px; height: 4px; border-radius: 4px; background: #2e2e2e; }
+#pct i b { display: block; height: 100%; width: 0; background: #fff; border-radius: 4px; }
 #pct.na { display: none; }
 #switch { flex: 0 1 auto; min-width: 0; overflow: hidden; display: flex; gap: 6px; }
 #switch button { flex: none; }
@@ -122,11 +122,11 @@ body:not(.at-home) #home-view { opacity: 0; pointer-events: none; visibility: hi
 .drive .float { animation: float 6s ease-in-out infinite; animation-delay: var(--d); }
 .drive .name { margin-top: 10px; font-size: 22px; font-weight: 700; letter-spacing: -.03em; }
 .drive .meta { font-size: 12px; color: #8a8a8a; margin-top: 3px; white-space: nowrap; }
-.drive .bar { width: 90px; height: 4px; border-radius: 4px; background: #2a2a2a; margin: 8px auto 0; overflow: hidden; }
-.drive .bar i { display: block; height: 100%; background: #fff; border-radius: 4px; transform-origin: left; animation: grow 1.2s var(--ease) both; animation-delay: calc(var(--i) * .08s + .4s); }
+.drive .bar { width: 90px; height: 4px; border-radius: 4px; background: #2a2a2a; margin: 8px auto 0; }
+.drive .bar i { display: block; height: 100%; background: #fff; border-radius: 4px; animation: grow 1.2s var(--ease) both; animation-delay: calc(var(--i) * .08s + .4s); }
 @keyframes pop { from { opacity: 0; transform: scale(.5); } }
 @keyframes float { 0%, 100% { translate: 0 0; } 50% { translate: 0 -10px; } }
-@keyframes grow { from { transform: scaleX(0); } }
+@keyframes grow { from { width: 0; } }
 @media (max-width: 960px) { #home-view { flex-direction: column; gap: 44px; text-align: center; } .hero h1 { font-size: clamp(40px, 7.5vw, 72px); } }
 @media (max-height: 640px) { #home-view { flex-direction: row; text-align: left; } .drive { width: 120px; } }
 

@@ -422,7 +422,7 @@ function setupPct(p) {
 function drawPct() {
   const t = Math.floor(pctShown + 1e-6) + '%';
   if (t !== pctText) { pctText = t; $('#pct-n').textContent = t; }
-  $('#pct b').style.transform = `scaleX(${(pctShown / 100).toFixed(4)})`;
+  $('#pct b').style.width = `${pctShown.toFixed(2)}%`; // not scaleX: it squashes the round ends and blurs the edges
 }
 function setPct(read, done) {
   if (!pctUsed) return;
