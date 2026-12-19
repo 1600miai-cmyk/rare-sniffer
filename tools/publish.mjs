@@ -33,7 +33,7 @@ function check() {
 
 const started = Date.now();
 check();
-show(process.execPath, ['--test', 'test/scanner.test.js', 'test/cleaner.test.js']);
+show(process.execPath, pkg.scripts.test.split(' ').slice(1)); // the same tests as npm test
 show(process.execPath, ['tools/build-installer.mjs']);
 if (dryRun) {
   console.log(`Dry run: ${tag} is ready, nothing was sent.`);
