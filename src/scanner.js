@@ -307,6 +307,7 @@ function effective() {
 }
 
 // ---------- views ----------
+const REST_PAGE = 400;     // small items sent at a time
 function view({ reqId, id, minFrac, maxNodes, maxDepth, expand, restOf, auto }) {
   const open = new Set(expand || []);
   if (rootId < 0) return send({ type: 'view', reqId, tree: null });
@@ -328,11 +329,11 @@ function view({ reqId, id, minFrac, maxNodes, maxDepth, expand, restOf, auto }) 
       node.f = F(i);
       if (scanning && !nodes.isRead(i)) node.p = 1; // not read yet
       if (leaf) return node;
-      if (i === restOf && open.has(i)) { // "+ N small items" opened in place: every small entry, no further grouping
-        const lim = Math.min(min, S(i) * 0.004);
-        const small = nodes.kids(i).filter((k) => S(k) > 0 && S(k) < lim).sort(bySize).slice(0, 800);
-        const c = small.map((k) => build(k, depth + 1, 0, 0, true));
+      if (restOf && i === restOf.i && open.has(i)) { // "+ N small items" opened in place: the next ones by size, the others stay grouped
+        const small = nodes.kids(i).filter((k) => S(k) > 0).sort(bySize).slice(Math.max(0, restOf.skip | 0));
+        const c = small.slice(0, REST_PAGE).map((k) => build(k, depth + 1, 0, 0, true)), others = small.slice(REST_PAGE);
         if (c.length) node.c = c;
+        if (others.length) { node.rs = others.reduce((t, k) => t + S(k), 0); node.rn = others.length; }
         node.ro = 1;
         return node;
       }

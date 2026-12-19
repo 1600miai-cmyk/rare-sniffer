@@ -105,7 +105,8 @@ function ago(ms) {
 }
 
 let toastTimer;
-function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('on'), 2200); }
+// keep: stays until the next message, for work that takes time
+function toast(t, keep) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toastTimer); if (!keep) toastTimer = setTimeout(() => el.classList.remove('on'), 2200); }
 
 // ---------- small popovers (filter, never used, info, help) ----------
 const POPS = { fpanel: '#fbtn', upanel: '#ubtn', ipanel: '#infobtn' };
@@ -268,10 +269,12 @@ let resizeTimer;
 window.addEventListener('resize', () => { if (!map) return; map.resize(); clearTimeout(resizeTimer); resizeTimer = setTimeout(() => map.refresh(), 150); });
 
 // ---------- confirmation page (Recycle Bin) ----------
+const LONG_TITLE = 28;                   // characters: longer names are written smaller, on three lines at most
 let confirmResolve = null;
 function closeConfirm(v) { $('#confirm').classList.remove('on'); if (confirmResolve) confirmResolve(v); confirmResolve = null; }
 function confirmPage({ kicker, title, size, path, text, check, yes, blocked }) {
-  $('#c-kicker').textContent = kicker; $('#c-title').textContent = title;
+  $('#c-kicker').textContent = kicker; $('#c-title').textContent = title; $('#c-title').title = title;
+  $('#c-title').classList.toggle('long', title.length > LONG_TITLE);
   $('#c-size').textContent = size || ''; $('#c-path').textContent = path || '';
   $('#c-text').textContent = text;
   $('#c-check').style.display = check && !blocked ? '' : 'none';
@@ -306,14 +309,30 @@ async function askTrash(n, after) {
   });
   if (!ok) return;
   const scanned = rootPath;
-  const r = await sniff.trash(n.i);
-  if (r.ok) {
-    toast(`${bytes(n.s)} moved to the Recycle Bin`);
+  toast('Moving to the Recycle Bin…', true);
+  let r = await sniff.trash(n.i), done = `${bytes(n.s)} moved to the Recycle Bin`;
+  if (r.refused) {
+    if (!await askDeleteForever(n.n, `${bytes(n.s)} · ${what}`, p)) return;
+    toast('Deleting…', true);
+    r = await sniff.deleteForever(n.i);
+    done = `${bytes(n.s)} deleted for good`;
+  }
+  if (r.ok || r.failed) {
+    toast(r.ok ? done : `${count(r.failed)} item${r.failed > 1 ? 's' : ''} could not be deleted. Close the apps that use them and try again.`);
     refreshAll(); if (after && after !== refreshAll) after();
     refreshRecycle(); syncBin();
     const s = await syncCells(r.dir, 1);
     if (s && !s.found && rootPath === scanned && !UI.scanning) startScan(rootPath); // only when that folder cannot be read alone
-  } else toast('Could not move it: ' + r.error);
+  } else toast('Could not remove it: ' + r.error);
+}
+// Windows said no. Never done without this second, separate confirmation.
+function askDeleteForever(title, size, p) {
+  $('#toast').classList.remove('on');
+  return confirmPage({
+    kicker: 'Delete permanently', title, size, path: p,
+    text: 'Windows could not move this to the Recycle Bin. It is probably too big for it, or one of its files is open. You can delete it permanently instead. It cannot be restored.',
+    check: 'Yes, delete it permanently. I cannot get it back.', yes: 'Delete permanently',
+  });
 }
 
 // ---------- Recycle Bin ----------
@@ -692,9 +711,14 @@ async function forceRemove(a) {
   if (ok) await doForce(a);
 }
 async function doForce(a) {
-  const r = await sniff.appForce(a.id);
+  let r = await sniff.appForce(a.id), where = ', folder in the Recycle Bin';
+  if (r.refused) {
+    if (!await askDeleteForever(a.name, appSize(a) ? bytes(appSize(a)) : '', a.dir)) return;
+    toast('Deleting…', true);
+    r = await sniff.appForce(a.id, true); where = ', folder deleted for good';
+  }
   await loadApps(true);
-  toast(r.ok ? `${a.name} removed${r.folder ? ', folder in the Recycle Bin' : ''}` : 'Could not remove it: ' + (r.error || ''));
+  toast(r.ok ? `${a.name} removed${r.folder ? where : ''}` : 'Could not remove it: ' + (r.error || ''));
   afterAppChange(a);
 }
 async function removeEntry(a) {

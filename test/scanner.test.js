@@ -211,3 +211,19 @@ test('waits for a running scan before updating the cells', async () => {
 
   assert.equal(r.found, true);
 });
+
+test('small items come page after page, biggest first, and none is lost', async () => {
+  for (let i = 0; i < 950; i++) write(`Many/f${i}.txt`, 10 + (i % 7));
+  await scan(root);
+  const many = child(await tree(), 'Many');
+  const page = async (skip) => child((await ask({ type: 'view', maxDepth: 10, expand: [many.i], restOf: { i: many.i, skip } })).tree, 'Many');
+
+  const first = await page(0), last = await page(900);
+
+  assert.equal(first.ro, 1);
+  assert.equal(first.c.length + first.rn, 950);
+  assert.equal(first.c.reduce((t, c) => t + c.s, 0) + first.rs, first.s);
+  assert.ok(first.c.every((c, i) => !i || first.c[i - 1].s >= c.s));
+  assert.equal(last.c.length, 50);
+  assert.equal(last.rn, undefined);
+});
