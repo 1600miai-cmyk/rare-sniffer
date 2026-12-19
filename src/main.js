@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
 const cleaner = require('./cleaner.js');
+const { wipe } = require('./wipe.js');
 const { normDir, ownDir, dropSharedDirs, isWindowsPath } = require('./app-dirs.js');
 
 nativeTheme.themeSource = 'dark';
@@ -107,7 +108,19 @@ ipcMain.handle('trash', async (_e, id) => {
   const r = await ask({ type: 'path', id });
   if (!r.path) return { ok: false, error: 'not found' };
   try { await shell.trashItem(r.path); tell({ type: 'remove', id }); return { ok: true, dir: path.dirname(r.path) }; }
-  catch (err) { return { ok: false, error: String(err.message || err) }; }
+  catch (err) { refused.add(r.path); return { ok: false, refused: true, error: String(err.message || err) }; }
+});
+// Deleting for good is only possible for what the Recycle Bin has just refused (too big for it, most often).
+const refused = new Set();
+ipcMain.handle('delete-forever', async (_e, id) => {
+  const r = await ask({ type: 'path', id });
+  if (!r.path || !refused.has(r.path) || await sysOf(id) === 'system') return { ok: false, error: 'not allowed' };
+  try {
+    const { failed, error } = await wipe(r.path);
+    refused.delete(r.path);
+    tell({ type: 'remove', id });        // what could not go comes back when the folder around it is read again
+    return { ok: !failed, failed, error, dir: path.dirname(r.path) };
+  } catch (err) { return { ok: false, error: String(err.message || err) }; }
 });
 
 // Recycle Bin (Windows): size and empty, through the native helper.
@@ -283,10 +296,20 @@ ipcMain.handle('app-uninstall', async (_e, id) => {
   if (left) leftovers.set(id, a);
   return { ...r, stillListed: !!still, leftover: left };
 });
-ipcMain.handle('app-force', async (_e, id) => {
+ipcMain.handle('app-force', async (_e, id, forever) => {
   const listed = findApp(id), a = listed || leftovers.get(id); if (!a) return { ok: false, error: 'App not found' };
   const out = { ok: true, folder: false, entry: false };
-  if (a.dir && fs.existsSync(a.dir)) { try { await shell.trashItem(a.dir); out.folder = true; } catch (err) { out.ok = false; out.error = String(err.message || err); } }
+  if (a.dir && fs.existsSync(a.dir)) {
+    try {
+      if (forever && refused.has(a.dir)) {
+        const { failed, error } = await wipe(a.dir);
+        if (failed) throw new Error(error);
+        refused.delete(a.dir);
+      } else await shell.trashItem(a.dir);
+      out.folder = true;
+    } catch (err) { if (!forever) { refused.add(a.dir); out.refused = true; } out.ok = false; out.error = String(err.message || err); }
+  }
+  if (out.refused) return out;           // the entry stays until the person has chosen
   if (listed && a.kind === 'desktop') out.entry = await delKey(a);
   if (out.ok) leftovers.delete(id);
   await listApps();

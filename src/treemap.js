@@ -1,5 +1,5 @@
 'use strict';
-/* global sniff, UI */
+/* global sniff, UI, Layout */
 // One animated treemap ("cells") drawn on a canvas. Each open folder window
 // owns one TreeMap. Click opens a block in place, double-click zooms into it.
 
@@ -7,11 +7,11 @@ const FONT = '"Helvetica Neue",Helvetica,Arial,sans-serif';
 // Pixel grid (from Tom's mockup): page margins, 10 px between top-level blocks,
 // 6 px between nested ones, small square-ish corners.
 const MARGIN = { t: 8, r: 28, b: 66, l: 28 };
-// A cell must be at least this big to carry its name; smaller ones join the "+ N items" cell.
-const MIN_W = 46, MIN_H = 28;
 const AUTO_W = 150, AUTO_H = 110; // a dominant top-level folder this big shows its contents right away
 // A folder cell smaller than this, inside an opened block, opens enlarged to the size of its top-level block.
 const SMALL_W = 130, SMALL_H = 110, SMALL_A = 260 * 190;
+const REST_ROOM = 70 * 50;               // what one small item needs to be opened in place
+const REST_W = 90, REST_H = 28;           // a block smaller than this shows its own name, not "+ N small items"
 const HEAD = 24, PAD = 6;
 const gapOf = (depth) => (depth <= 1 ? 5 : 3);          // half-gap on each side
 const radiusOf = (depth) => (depth <= 1 ? 4 : 3);
@@ -26,33 +26,6 @@ function mixHex(a, b, p) {
   if (p <= 0.001) return a; if (p >= 0.999) return b;
   const A = rgb(a), B = rgb(b);
   return `rgb(${Math.round(A[0] + (B[0] - A[0]) * p)},${Math.round(A[1] + (B[1] - A[1]) * p)},${Math.round(A[2] + (B[2] - A[2]) * p)})`;
-}
-
-function squarify(items, x, y, w, h, out) {
-  let total = 0; for (const it of items) total += it.v;
-  if (total <= 0 || w <= 0 || h <= 0) return;
-  const scale = (w * h) / total;
-  let i = 0;
-  while (i < items.length) {
-    const side = Math.min(w, h);
-    const row = []; let rowSum = 0, worst = Infinity;
-    while (i < items.length) {
-      const a = items[i].v * scale;
-      const s = rowSum + a;
-      const mx = Math.max(row.length ? row[0].v * scale : a, a);
-      const nw = Math.max((side * side * mx) / (s * s), (s * s) / (side * side * a));
-      if (row.length && nw > worst) break;
-      row.push(items[i]); rowSum = s; worst = nw; i++;
-    }
-    const thick = rowSum / side;
-    let off = 0;
-    for (const it of row) {
-      const len = (it.v * scale) / thick;
-      if (w >= h) out.push([it, x, y + off, thick, len]); else out.push([it, x + off, y, len, thick]);
-      off += len;
-    }
-    if (w >= h) { x += thick; w -= thick; } else { y += thick; h -= thick; }
-  }
 }
 
 const GEO = { stiffness: 230, damping: 2 * Math.sqrt(230) }, GEO_FAST = { stiffness: 520, damping: 2 * Math.sqrt(520) };
@@ -75,7 +48,8 @@ class TreeMap {
     const { onCrumbs } = opts; this.opts = opts;
     this.canvas = canvas; this.ctx = canvas.getContext('2d');
     this.rootId = rootId; this.viewId = rootId; this.onCrumbs = onCrumbs || (() => {});
-    this.tree = null; this.crumbs = []; this.expanded = []; this.restOf = null; this.focus = null;
+    this.tree = null; this.crumbs = []; this.expanded = []; this.focus = null;
+    this.restOf = null; // folder showing its small items: { i, skip } skip = how many bigger items come before
     this.hist = []; this.fut = []; // back / forward, like SpaceSniffer
     this.states = new Map(); this.order = []; this.targets = new Map();
     this.W = 1; this.H = 1; this.DPR = 1; this.shownRoot = null;
@@ -97,11 +71,11 @@ class TreeMap {
     if (this.dead) return;
     if (this.busy) { this.again = true; return; }
     this.busy = true;
-    const seq = ++this.seq, asked = this.viewId, askedExp = this.expanded.join(',');
+    const seq = ++this.seq, asked = this.viewId, askedExp = this.openKey();
     const r = await sniff.view({ id: this.viewId, minFrac: 6000 / (this.W * this.H), maxNodes: 9000, maxDepth: UI.levels, expand: this.expanded, restOf: this.restOf, auto: 0 });
     this.busy = false;
     if (this.dead) return;
-    const stale = asked !== this.viewId || askedExp !== this.expanded.join(','); // user clicked meanwhile
+    const stale = asked !== this.viewId || askedExp !== this.openKey(); // user clicked meanwhile
     if (stale) this.again = true;
     if (!stale && seq === this.seq && r && r.tree) {
       if (r.tree.i !== this.viewId) this.viewId = r.tree.i; // asked folder no longer exists
@@ -111,6 +85,7 @@ class TreeMap {
     }
     if (this.again) { this.again = false; setTimeout(() => this.refresh(), 16); }
   }
+  openKey() { return JSON.stringify([this.expanded, this.restOf]); }
   // crumbs from this window's own root downwards
   isInside(id, crumbs) { const k = crumbs.findIndex((c) => c.i === this.rootId); return crumbs.findIndex((c) => c.i === id) >= k; }
 
@@ -132,7 +107,7 @@ class TreeMap {
   }
   go(st) {
     const cur = this.snap();
-    if (cur.v === st.v && cur.r === st.r && cur.e.join() === st.e.join() && JSON.stringify(cur.f || null) === JSON.stringify(st.f || null)) return;
+    if (cur.v === st.v && JSON.stringify(cur.r) === JSON.stringify(st.r) && cur.e.join() === st.e.join() && JSON.stringify(cur.f || null) === JSON.stringify(st.f || null)) return;
     this.hist.push(cur); if (this.hist.length > 200) this.hist.shift(); this.fut = [];
     this.apply(st);
   }
@@ -223,7 +198,7 @@ class TreeMap {
     if (focusChain) { t.focus = true; t.chainIds = focusChain.map((c) => c.i); t.title = focusChain.length > 2 ? `${focusChain[0].n}  ›  …  ›  ${node.n}` : `${focusChain[0].n}  ›  ${node.n}`; }
     this.targets.set(key, t);
     if (!node.d || node.rest) return;
-    const opened = this.expanded.includes(node.i) || (depth === 0 && this.restOf === node.i);
+    const opened = this.expanded.includes(node.i) || (depth === 0 && this.restOf && this.restOf.i === node.i);
     const big = depth === 1 && this.tree && node.s >= this.tree.s * 0.45; // dominant folder: show its insides right away (one level)
     const autoOpen = big && node.c && w >= AUTO_W && h >= AUTO_H;
     if (depth >= UI.levels && !opened && !autoOpen) { t.leaf = true; return; }
@@ -238,11 +213,13 @@ class TreeMap {
     } else { ix -= gapOf(1); iy -= gapOf(1); iw += gapOf(1) * 2; ih += gapOf(1) * 2; } // outer blocks touch the margin exactly
     if (iw < 6 || ih < 6) return;
     const g = gapOf(depth + 1);
-    const items = node.c ? node.c.map((c) => ({ v: c.s, n: c })) : [];
-    if (node.rs) items.push({ v: node.rs, n: { k: 'r' + node.i, rest: 1, s: node.rs, rn: node.rn, n: `${UI.count(node.rn)} small items`, pi: node.i } });
-    items.sort((a, b) => b.v - a.v);
-    const out = []; squarify(items, ix, iy, iw, ih, out);
-    for (const [it, cx, cy, cw, ch] of out) this.place(it.n, Math.round(cx + g), Math.round(cy + g), Math.max(0, Math.round(cx + cw - g) - Math.round(cx + g)), Math.max(0, Math.round(cy + ch - g) - Math.round(cy + g)), depth + 1, key, null);
+    const kids = node.c || [], page = !!node.ro;
+    const { cells, kept, rest } = Layout.arrange(kids.map((c) => c.s), { s: node.rs || 0, n: node.rn || 0 }, { x: ix, y: iy, w: iw, h: ih }, { gap: g, page });
+    // not even one name fits: the folder keeps its own cell
+    if (depth > 0 && !opened && !kept && rest && (kids.length || iw < REST_W || ih < REST_H)) { t.leaf = true; t.auto = false; t.head = 0; return; }
+    const skip = kept + (page ? this.restOf.skip : 0);
+    const small = rest && { k: 'r' + node.i, rest: 1, s: rest.s, rn: rest.n, n: `${UI.count(rest.n)} small item${rest.n > 1 ? 's' : ''}`, pi: node.i, skip };
+    for (const [k, cx, cy, cw, ch] of cells) this.place(k < 0 ? small : kids[k], Math.round(cx + g), Math.round(cy + g), Math.max(0, Math.round(cx + cw - g) - Math.round(cx + g)), Math.max(0, Math.round(cy + ch - g) - Math.round(cy + g)), depth + 1, key, null);
   }
 
   // ---------- animation ----------
@@ -408,10 +385,11 @@ class TreeMap {
       if (h.t.kind === 'dir' && (h.t.leaf || (h.t.auto && head))) { const e2 = this.pathOf(h.key); this.go({ v: this.viewId, e: e2, r: null, f: keep(e2) }); }
       else if (h.t.kind === 'dir' && this.expanded.includes(n.i) && head) { const e2 = this.expanded.slice(0, this.expanded.indexOf(n.i)); this.go({ v: this.viewId, e: e2, r: null, f: keep(e2) }); }
       else if (h.t.kind === 'rest') { // open the small items inside their parent block
-        const p = this.targets.get(h.t.parent);
+        const p = this.targets.get(h.t.parent), r = { i: n.pi, skip: n.skip };
+        if (p && p.depth > 0 && p.w * p.h < Math.max(SMALL_A, n.rn * REST_ROOM)) { this.go({ v: n.pi, e: [n.pi], r, f: null }); return; } // they do not fit here: full page
         const path = p && p.depth > 0 ? this.pathOf(h.t.parent) : [];
         if (!path.includes(n.pi)) path.push(n.pi);
-        this.go({ v: this.viewId, e: path, r: n.pi, f: this.focus && path.includes(this.focus.f) ? this.focus : null });
+        this.go({ v: this.viewId, e: path, r, f: this.focus && path.includes(this.focus.f) ? this.focus : null });
       }
     });
     c.addEventListener('dblclick', (e) => {
