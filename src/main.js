@@ -269,8 +269,8 @@ async function runUninstaller(a) {
 }
 async function delKey(a) {
   if (a.hive === 'HKCU') { const r = await helper(['--app-delkey', a.hive, a.key, a.view]); return r === 'OK'; }
-  // machine-wide entries need admin: Windows asks for it
-  const r = await ps("$p = Start-Process -FilePath $env:RS_EXE -ArgumentList @('--app-delkey','HKLM',('\"' + $env:RS_KEY + '\"'),$env:RS_VIEW) -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode", { RS_EXE: helperPath(), RS_KEY: a.key, RS_VIEW: a.view });
+  // machine-wide entries need admin: Windows asks for it. Stop: a refusal must count as a failure
+  const r = await ps("$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath $env:RS_EXE -ArgumentList @('--app-delkey','HKLM',('\"' + $env:RS_KEY + '\"'),$env:RS_VIEW) -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode", { RS_EXE: helperPath(), RS_KEY: a.key, RS_VIEW: a.view });
   return r.code === 0;
 }
 ipcMain.handle('app-uninstall', async (_e, id) => {
