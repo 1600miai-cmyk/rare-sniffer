@@ -72,8 +72,12 @@ Section "Install"
   SetOutPath "$INSTDIR"
   File /r "${SRC}\*.*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\${EXE}"
-  CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${EXE}"
+  ; Only the first time: an update must not bring back a shortcut the user deleted.
+  ReadRegStr $0 HKCU "${UNINSTKEY}" "DisplayVersion"
+  StrCmp $0 "" 0 shortcuts_ok
+    CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\${EXE}"
+    CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${EXE}"
+  shortcuts_ok:
   WriteRegStr HKCU "Software\RareSniffer" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayName" "${APP}"
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
@@ -89,7 +93,16 @@ Section "Uninstall"
   nsExec::Exec 'taskkill /F /IM "${EXE}"'
   Delete "$DESKTOP\${APP}.lnk"
   Delete "$SMPROGRAMS\${APP}.lnk"
-  RMDir /r "$INSTDIR"
+  ; an antivirus may still be reading a file: try again for a few seconds
+  StrCpy $1 0
+  remove:
+    RMDir /r "$INSTDIR"
+    IfFileExists "$INSTDIR\*.*" 0 removed
+    IntOp $1 $1 + 1
+    IntCmp $1 20 removed
+    Sleep 250
+    Goto remove
+  removed:
   DeleteRegKey HKCU "${UNINSTKEY}"
   DeleteRegKey HKCU "Software\RareSniffer"
 SectionEnd

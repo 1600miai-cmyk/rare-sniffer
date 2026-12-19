@@ -4,7 +4,11 @@ const { execFile, spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const crypto = require('crypto');
+const { Readable } = require('stream');
+const { pipeline } = require('stream/promises');
 const cleaner = require('./cleaner.js');
+const { normDir, ownDir, dropSharedDirs, isWindowsPath } = require('./app-dirs.js');
 
 nativeTheme.themeSource = 'dark';
 
@@ -32,7 +36,8 @@ function startScanner() {
       win.webContents.send('scanner', m);
     }
   });
-  scanner.on('exit', () => { scanner = null; });
+  // no answer will come any more: free whoever is waiting, or the map stays frozen
+  scanner.on('exit', () => { scanner = null; for (const answer of pending.values()) answer({}); pending.clear(); });
 }
 
 function ask(msg) {
@@ -91,11 +96,14 @@ ipcMain.handle('view', (_e, opts) => ask({ type: 'view', ...opts }));
 ipcMain.handle('open', async (_e, id) => { const r = await ask({ type: 'path', id }); if (r.path) shell.openPath(r.path); return r.path; });
 ipcMain.handle('reveal', async (_e, id) => { const r = await ask({ type: 'path', id }); if (r.path) shell.showItemInFolder(r.path); return r.path && path.dirname(r.path); });
 ipcMain.handle('copy-path', async (_e, id) => { const r = await ask({ type: 'path', id }); if (r.path) clipboard.writeText(r.path); return r.path; });
-ipcMain.handle('sys', async (_e, id) => (await ask({ type: 'sys', id })).sys);
+async function sysOf(id) {
+  const { sys } = await ask({ type: 'sys', id });
+  return sys === 'system' || (process.platform === 'win32' && isWindowsPath((await ask({ type: 'path', id })).path)) ? 'system' : sys;
+}
+ipcMain.handle('sys', (_e, id) => sysOf(id));
 ipcMain.handle('path', async (_e, id) => (await ask({ type: 'path', id })).path);
 ipcMain.handle('trash', async (_e, id) => {
-  const s = await ask({ type: 'sys', id });
-  if (s.sys === 'system') return { ok: false, error: 'Windows system files are protected.' };
+  if (await sysOf(id) === 'system') return { ok: false, error: 'Windows system files are protected.' };
   const r = await ask({ type: 'path', id });
   if (!r.path) return { ok: false, error: 'not found' };
   try { await shell.trashItem(r.path); tell({ type: 'remove', id }); return { ok: true, dir: path.dirname(r.path) }; }
@@ -137,6 +145,7 @@ ipcMain.handle('app-info', () => ({ version: app.getVersion(), packaged: app.isP
 const UPDATE_REPO = process.env.RS_UPDATE_REPO || (require('../package.json').updateRepo) || '1600miai-cmyk/rare-sniffer';
 const verNum = (v) => String(v || '').replace(/^v/i, '').split(/[.-]/).slice(0, 3).map((x) => parseInt(x, 10) || 0);
 function newer(a, b) { const A = verNum(a), B = verNum(b); for (let i = 0; i < 3; i++) { if (A[i] !== B[i]) return A[i] > B[i]; } return false; }
+const UPDATE_PREFIX = 'rare-sniffer-update-';
 let lastRelease = null;
 ipcMain.handle('update-check', async () => {
   try {
@@ -145,7 +154,7 @@ ipcMain.handle('update-check', async () => {
     if (!r.ok) return { ok: false, error: `GitHub answered ${r.status}` };
     const j = await r.json();
     const asset = (j.assets || []).find((a) => /setup.*\.exe$/i.test(a.name)) || (j.assets || []).find((a) => /\.exe$/i.test(a.name));
-    lastRelease = { version: String(j.tag_name || '').replace(/^v/i, ''), url: asset && asset.browser_download_url, name: asset && asset.name, size: asset && asset.size, page: j.html_url };
+    lastRelease = { version: String(j.tag_name || '').replace(/^v/i, ''), url: asset && asset.browser_download_url, name: asset && asset.name, size: asset && asset.size, digest: asset && asset.digest, page: j.html_url };
     return { ok: true, current: app.getVersion(), latest: lastRelease.version, newer: newer(lastRelease.version, app.getVersion()) && !!lastRelease.url, page: lastRelease.page };
   } catch (e) { return { ok: false, error: 'No connection to GitHub' }; }
 });
@@ -153,32 +162,48 @@ ipcMain.handle('update-check', async () => {
 ipcMain.handle('update-install', async (e) => {
   if (!lastRelease || !lastRelease.url) return { ok: false, error: 'Check for updates first' };
   if (process.platform !== 'win32') { shell.openExternal(lastRelease.page); return { ok: true, opened: true }; }
+  const digest = (/^sha256:([0-9a-f]{64})$/i.exec(lastRelease.digest || '') || [])[1];
+  if (!digest) return { ok: false, error: 'This release cannot be verified' };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), UPDATE_PREFIX));
+  const fail = (error) => { fs.rmSync(dir, { recursive: true, force: true }); return { ok: false, error }; };
   try {
     const r = await net.fetch(lastRelease.url, { headers: { 'User-Agent': 'RareSniffer' } });
-    if (!r.ok || !r.body) return { ok: false, error: `Download failed (${r.status})` };
+    if (!r.ok || !r.body) return fail(`Download failed (${r.status})`);
     const total = +r.headers.get('content-length') || lastRelease.size || 0;
-    const file = path.join(os.tmpdir(), lastRelease.name || `RareSniffer-Setup-${lastRelease.version}.exe`);
-    const out = fs.createWriteStream(file);
+    const file = path.join(dir, path.basename(lastRelease.name));
+    const hash = crypto.createHash('sha256');
     let got = 0, lastPct = -1;
-    const reader = r.body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read(); if (done) break;
-      got += value.length;
-      if (!out.write(Buffer.from(value))) await new Promise((res) => out.once('drain', res));
-      const pct = total ? Math.floor(got * 100 / total) : 0;
-      if (pct !== lastPct) { lastPct = pct; e.sender.send('update-progress', pct); }
-    }
-    await new Promise((res, rej) => out.end((err) => (err ? rej(err) : res())));
-    if (total && got !== total) return { ok: false, error: 'Download incomplete' };
-    spawn(file, [], { detached: true, stdio: 'ignore' }).unref();
+    await pipeline(Readable.fromWeb(r.body), async function* (chunks) {
+      for await (const chunk of chunks) {
+        hash.update(chunk); got += chunk.length;
+        const pct = total ? Math.floor(got * 100 / total) : 0;
+        if (pct !== lastPct) { lastPct = pct; e.sender.send('update-progress', pct); }
+        yield chunk;
+      }
+    }, fs.createWriteStream(file));
+    if (hash.digest('hex') !== digest.toLowerCase()) return fail('The download is damaged. Try again');
+    await launch(file);
     setTimeout(() => app.quit(), 400);
     return { ok: true };
-  } catch (err) { return { ok: false, error: 'Download failed' }; }
+  } catch (err) { return fail('Update failed'); }
 });
-ipcMain.handle('uninstall', () => {
-  const u = path.join(path.dirname(process.execPath), 'Uninstall.exe');
-  if (!app.isPackaged || !fs.existsSync(u)) return { ok: false, error: 'Uninstaller not found.' };
-  spawn(u, [], { detached: true, stdio: 'ignore' }).unref();
+// Installers of earlier updates: the last one was still in use when the app closed.
+function cleanOldUpdates() {
+  for (const name of fs.readdirSync(os.tmpdir())) if (name.startsWith(UPDATE_PREFIX)) fs.rm(path.join(os.tmpdir(), name), { recursive: true, force: true }, () => {});
+}
+// Resolves once the program is really started: only then may the app close.
+function launch(file) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(file, [], { detached: true, stdio: 'ignore' });
+    child.once('error', reject);
+    child.once('spawn', () => { child.unref(); resolve(); });
+  });
+}
+ipcMain.handle('uninstall', async () => {
+  // the window shared by the Rare apps when it is there, else the plain uninstaller
+  const u = ['RareUninstall.exe', 'Uninstall.exe'].map((n) => path.join(path.dirname(process.execPath), n)).find((f) => fs.existsSync(f));
+  if (!app.isPackaged || !u) return { ok: false, error: 'Uninstaller not found.' };
+  try { await launch(u); } catch { return { ok: false, error: 'The uninstaller could not start.' }; }
   setTimeout(() => app.quit(), 300);
   return { ok: true };
 });
@@ -191,7 +216,6 @@ function ps(command, env = {}) {
       (err, out) => resolve({ code: err ? (err.code || 1) : 0, out: String(out || '') }));
   });
 }
-const normDir = (p) => (p || '').replace(/^"+|"+$/g, '').replace(/[\\/]+$/, '').toLowerCase();
 function exeDir(cmd) {
   const [exe] = splitCmd(cmd || '');
   if (!/\.exe$/i.test(exe)) return '';
@@ -206,15 +230,7 @@ function splitCmd(s) {
   const sp = s.indexOf(' ');
   return sp < 0 ? [s, ''] : [s.slice(0, sp), s.slice(sp + 1)];
 }
-function appDir(a) {
-  const winDir = normDir(process.env.SystemRoot || 'C:\\Windows');
-  for (const cand of [a.location, exeDir(a.icon && a.icon.replace(/,\s*-?\d+$/, '')), exeDir(a.uninstall)]) {
-    const d = normDir(cand);
-    if (!d || d.length < 8 || d.startsWith(winDir) || /^[a-z]:\\(program files( \(x86\))?|programdata|users)$/.test(d) || /\\appdata\\(local|roaming)$/.test(d)) continue;
-    return d;
-  }
-  return '';
-}
+const appDir = (a) => ownDir([a.location, exeDir(a.icon && a.icon.replace(/,\s*-?\d+$/, '')), exeDir(a.uninstall)]);
 const STORE_APPS = "Get-AppxPackage | Where-Object { -not $_.IsFramework -and $_.SignatureKind -eq 'Store' -and -not $_.NonRemovable } | Select-Object Name,PackageFullName,InstallLocation,Version,Publisher,InstallDate | ConvertTo-Json -Compress";
 let appsCache = null;
 async function listApps() {
@@ -228,11 +244,12 @@ async function listApps() {
   try { store = JSON.parse(st.out || '[]'); if (!Array.isArray(store)) store = [store]; } catch { store = []; }
   store = store.map((x) => ({ kind: 'store', id: 'store\\' + x.PackageFullName, name: x.Name.replace(/^[^.]+\./, '').replace(/([a-z])([A-Z])/g, '$1 $2'), full: x.PackageFullName,
     version: x.Version, publisher: (String(x.Publisher || '').match(/CN=([^,]+)/) || [])[1] || '', location: x.InstallLocation, dir: normDir(x.InstallLocation) }));
-  appsCache = desk.concat(store);
+  appsCache = dropSharedDirs(desk.concat(store));
   if (process.platform !== 'win32' && process.env.RS_DEMO_APPS) appsCache = JSON.parse(fs.readFileSync(process.env.RS_DEMO_APPS, 'utf8'));
   return appsCache;
 }
 ipcMain.handle('apps', () => listApps());
+const leftovers = new Map(); // apps that are gone from the list but left their folder behind
 const findApp = (id) => (appsCache || []).find((a) => a.id === id);
 ipcMain.handle('app-for-path', async (_e, p) => {
   if (!appsCache) await listApps();
@@ -253,7 +270,7 @@ async function runUninstaller(a) {
 async function delKey(a) {
   if (a.hive === 'HKCU') { const r = await helper(['--app-delkey', a.hive, a.key, a.view]); return r === 'OK'; }
   // machine-wide entries need admin: Windows asks for it
-  const r = await ps("Start-Process -FilePath $env:RS_EXE -ArgumentList @('--app-delkey','HKLM',('\"' + $env:RS_KEY + '\"'),$env:RS_VIEW) -Verb RunAs -WindowStyle Hidden -Wait", { RS_EXE: helperPath(), RS_KEY: a.key, RS_VIEW: a.view });
+  const r = await ps("$p = Start-Process -FilePath $env:RS_EXE -ArgumentList @('--app-delkey','HKLM',('\"' + $env:RS_KEY + '\"'),$env:RS_VIEW) -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode", { RS_EXE: helperPath(), RS_KEY: a.key, RS_VIEW: a.view });
   return r.code === 0;
 }
 ipcMain.handle('app-uninstall', async (_e, id) => {
@@ -261,14 +278,17 @@ ipcMain.handle('app-uninstall', async (_e, id) => {
   const r = await runUninstaller(a);
   await listApps();
   const still = findApp(id);
-  const left = a.dir && fs.existsSync(a.dir) ? a.dir : '';
+  // still listed: cancelled or failed, so what is on the disk is the app itself and not leftovers
+  const left = !still && a.dir && fs.existsSync(a.dir) ? a.dir : '';
+  if (left) leftovers.set(id, a);
   return { ...r, stillListed: !!still, leftover: left };
 });
 ipcMain.handle('app-force', async (_e, id) => {
-  const a = findApp(id); if (!a) return { ok: false, error: 'App not found' };
+  const listed = findApp(id), a = listed || leftovers.get(id); if (!a) return { ok: false, error: 'App not found' };
   const out = { ok: true, folder: false, entry: false };
   if (a.dir && fs.existsSync(a.dir)) { try { await shell.trashItem(a.dir); out.folder = true; } catch (err) { out.ok = false; out.error = String(err.message || err); } }
-  if (a.kind === 'desktop') out.entry = await delKey(a);
+  if (listed && a.kind === 'desktop') out.entry = await delKey(a);
+  if (out.ok) leftovers.delete(id);
   await listApps();
   return out;
 });
@@ -311,5 +331,5 @@ ipcMain.handle('app-icon', async (_e, id) => {
 });
 ipcMain.handle('app-web', (_e, name) => shell.openExternal('https://www.bing.com/search?q=' + encodeURIComponent(name)));
 
-app.whenReady().then(() => { startScanner(); createWindow(); });
+app.whenReady().then(() => { cleanOldUpdates(); startScanner(); createWindow(); });
 app.on('window-all-closed', () => { if (scanner) scanner.kill(); app.quit(); });
