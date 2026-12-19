@@ -678,13 +678,12 @@ async function uninstallApp(a) {
   if (r.external) { if (a.dir) watchedDirs.set(a.dir, Infinity); toast('Finish the uninstall in the window that opened'); return; }
   afterAppChange(a);
   if (!r.stillListed && !r.leftover) { toast(`${a.name} is uninstalled`); return; }
-  if (r.stillListed && !r.leftover && !r.ok) { toast('The uninstaller did not finish'); return; }
-  const fresh = apps.find((x) => x.id === a.id) || a;
+  if (r.stillListed) { toast(`${a.name} is still installed`); return; }
   const go = await confirmPage({ kicker: 'Leftovers found', title: a.name,
-    size: [r.stillListed ? 'Still in the apps list' : '', r.leftover ? 'Folder still on disk' : ''].filter(Boolean).join(' · '), path: r.leftover || '',
-    text: 'The uninstaller left things behind. Rare Sniffer can move the folder to the Recycle Bin and remove the app from the list.',
+    size: 'Folder still on disk', path: r.leftover,
+    text: 'The uninstaller left things behind. Rare Sniffer can move the folder to the Recycle Bin.',
     check: 'Yes, clean up what is left.', yes: 'Clean up' });
-  if (go) await doForce(fresh);
+  if (go) await doForce(a);
 }
 async function forceRemove(a) {
   const ok = await confirmPage({ kicker: 'Force removal', title: a.name, size: appSize(a) ? bytes(appSize(a)) : '', path: a.dir || '',

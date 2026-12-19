@@ -51,6 +51,7 @@ async function statFiles(tree, dir, list) {
       nodes.setDates(id, st.mtimeMs, Math.max(st.mtimeMs, st.atimeMs || 0, st.birthtimeMs || 0));
       if (st.size !== nodes.size[id]) nodes.addSize(id, st.size - nodes.size[id], 0);
     });
+    version++;                               // sizes changed: a view already drawn is out of date
   }
 }
 function addFile(name, p) { const id = nodes.add(name, p, false); nodes.addSize(id, 0, 1); return id; }
@@ -140,10 +141,11 @@ function nativeScan() {
     version++;
   });
   me.on('error', () => { failed = true; });
-  me.on('close', () => {
+  me.on('close', (code) => {
     if (me !== child) return;
     child = null;
     if (failed && nodes.length <= 1) { pump(); return; } // fallback: JS walker
+    if (code) nErrors++;                     // the helper crashed: say that something is missing
     if (!stopped) finish();
   });
 }
