@@ -1,7 +1,7 @@
 {
   "name": "rare-sniffer",
   "productName": "Rare Sniffer",
-  "version": "2.13.0",
+  "version": "1.0.0",
   "description": "Disk space analyzer with Apple-style folders and animated treemaps.",
   "main": "src/main.js",
   "author": "Tom",
