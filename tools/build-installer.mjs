@@ -63,6 +63,7 @@ function prepareRuntime(makensis) {
   console.log('Electron files: compressing (only the first time)');
   const stage = path.join(work, 'runtime');
   fs.mkdirSync(path.dirname(archive), { recursive: true });
+  run(process.execPath, [path.join(electronDir, 'install.js')]); // npm ci does not download Electron itself
   fs.cpSync(path.join(electronDir, 'dist'), stage, { recursive: true });
   fs.rmSync(path.join(stage, 'resources'), { recursive: true, force: true });
   for (const f of UNUSED) fs.rmSync(path.join(stage, f));
