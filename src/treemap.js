@@ -1,7 +1,6 @@
 'use strict';
 /* global sniff, UI, Layout */
-// One animated treemap ("cells") drawn on a canvas. Each open folder window
-// owns one TreeMap. Click opens a block in place, double-click zooms into it.
+// The animated treemap ("cells") drawn on a canvas. Click opens a block in place, double-click zooms into it.
 
 const FONT = '"Helvetica Neue",Helvetica,Arial,sans-serif';
 // Pixel grid (from Tom's mockup): page margins, 10 px between top-level blocks,
@@ -45,15 +44,15 @@ function findChain(node, id) {
 
 class TreeMap {
   constructor(canvas, rootId, opts = {}) {
-    const { onCrumbs } = opts; this.opts = opts;
+    this.opts = opts;
     this.canvas = canvas; this.ctx = canvas.getContext('2d');
-    this.rootId = rootId; this.viewId = rootId; this.onCrumbs = onCrumbs || (() => {});
+    this.rootId = rootId; this.viewId = rootId;
     this.tree = null; this.crumbs = []; this.expanded = []; this.focus = null;
     this.restOf = null; // folder showing its small items: { i, skip } skip = how many bigger items come before
     this.hist = []; this.fut = []; // back / forward, like SpaceSniffer
     this.states = new Map(); this.order = []; this.targets = new Map();
     this.W = 1; this.H = 1; this.DPR = 1; this.shownRoot = null;
-    this.raf = 0; this.lastT = 0; this.hoverKey = null; this.seq = 0; this.busy = false; this.again = false;
+    this.raf = 0; this.lastT = 0; this.hoverKey = null; this.busy = false; this.again = false;
     this.intro = true; this.wheelLock = false; this.dead = false;
     this.bind();
   }
@@ -71,29 +70,27 @@ class TreeMap {
     if (this.dead) return;
     if (this.busy) { this.again = true; return; }
     this.busy = true;
-    const seq = ++this.seq, asked = this.viewId, askedExp = this.openKey();
+    const asked = this.viewId, askedExp = this.openKey();
     const r = await sniff.view({ id: this.viewId, minFrac: 6000 / (this.W * this.H), maxNodes: 9000, maxDepth: UI.levels, expand: this.expanded, restOf: this.restOf, auto: 0 });
     this.busy = false;
     if (this.dead) return;
     const stale = asked !== this.viewId || askedExp !== this.openKey(); // user clicked meanwhile
     if (stale) this.again = true;
-    if (!stale && seq === this.seq && r && r.tree) {
+    if (!stale && r && r.tree) {
       if (r.tree.i !== this.viewId) this.viewId = r.tree.i; // asked folder no longer exists
       this.tree = r.tree; this.crumbs = r.crumbs;
-      this.onCrumbs(r.crumbs.filter((c) => this.isInside(c.i, r.crumbs)), r.tree);
+      this.opts.onCrumbs(r.crumbs, r.tree);
       this.relayout(!!this.instantNext); this.instantNext = false;
     }
     if (this.again) { this.again = false; setTimeout(() => this.refresh(), 16); }
   }
   openKey() { return JSON.stringify([this.expanded, this.restOf]); }
-  // crumbs from this window's own root downwards
-  isInside(id, crumbs) { const k = crumbs.findIndex((c) => c.i === this.rootId); return crumbs.findIndex((c) => c.i === id) >= k; }
 
   // Blocks grow in softly one after the other (used when the page appears), no flash.
   reveal() {
     let n = 0;
     for (const key of this.order) {
-      const st = this.states.get(key); if (!st || st.dead) continue;
+      const st = this.states.get(key); if (st.dead) continue;
       const k = 0.94; st.x += st.w * (1 - k) / 2; st.y += st.h * (1 - k) / 2; st.w *= k; st.h *= k;
       st.a = 0; st.va = 0; st.wait = Math.min(360, 40 + n++ * 6);
     }
@@ -122,7 +119,7 @@ class TreeMap {
   forward() { if (!this.fut.length) return false; this.hist.push(this.snap()); this.apply(this.fut.pop()); return true; }
   get canBack() { return this.hist.length > 0; }
   get canForward() { return this.fut.length > 0; }
-  onNav() { if (this.opts.onNav) this.opts.onNav(); }
+  onNav() { this.opts.onNav(); }
   zoomTo(id) { if (id == null || (id === this.viewId && !this.expanded.length && this.restOf == null && !this.focus)) return; this.go({ v: id, e: [], r: null, f: null }); }
   zoomOut() {
     if (this.back()) return true;
@@ -133,7 +130,8 @@ class TreeMap {
   }
 
   // ---------- layout ----------
-  relayout(instant) {
+  relayout(atOnce) {
+    const shown = UI.mapShown(), instant = atOnce || !shown; // nobody sees the cells move behind another page
     this.targets = new Map(); this.orderSeq = 0;
     if (!this.tree) { this.draw(); return; }
     this.place(this.tree, MARGIN.l, MARGIN.t, Math.max(1, this.W - MARGIN.l - MARGIN.r), Math.max(1, this.H - MARGIN.t - MARGIN.b), 0, null, false);
@@ -176,6 +174,7 @@ class TreeMap {
     if (this.tree.c) this.intro = false;
     for (const [k, s] of states) {
       if (targets.has(k)) continue;
+      if (!shown) { states.delete(k); continue; }
       const pk = s.t && s.t.parent, pt = pk != null ? targets.get(pk) : null, ps = pk != null ? states.get(pk) : null;
       if (!s.dead && ro) { const r = toNew(s); s.tx = r.x; s.ty = r.y; s.tw = r.w; s.th = r.h; }
       else if (!s.dead && pt && ps && ps.w > 1) { const r = mapRect(s, ps, pt); s.tx = r.x; s.ty = r.y; s.tw = r.w; s.th = r.h; } // closing: shrink with the block
@@ -184,7 +183,7 @@ class TreeMap {
     }
     this.order = [...states.keys()];
     this.order.sort((a, b) => (states.get(b).dead - states.get(a).dead) || (states.get(a).t.order - states.get(b).t.order));
-    this.kick();
+    if (shown) this.kick(); else this.draw();
   }
 
   place(node, x, y, w, h, depth, parentKey, focusChain) {
@@ -232,7 +231,7 @@ class TreeMap {
     const geo = UI.scanning ? GEO_FAST : GEO, fade = PRESETS.fade;
     let moving = false;
     for (const key of this.order) {
-      const s = this.states.get(key); if (!s) continue;
+      const s = this.states.get(key);
       if (s.wait > 0) { s.wait -= dt * 1000; moving = true; continue; }
       if (REDUCED.matches) { s.x = s.tx; s.y = s.ty; s.w = s.tw; s.h = s.th; s.a = s.ta; s.hv = key === this.hoverKey ? 1 : 0; continue; }
       let m = stepSpring(s, 'x', 'vx', s.tx, geo, dt);
@@ -246,10 +245,9 @@ class TreeMap {
       if (m) moving = true;
       else { s.x = s.tx; s.y = s.ty; s.w = s.tw; s.h = s.th; s.a = s.ta; s.vx = s.vy = s.vw = s.vh = s.va = 0; }
     }
-    for (const key of this.order) { const s = this.states.get(key); if (s && s.dead && s.a <= 0.02) this.states.delete(key); }
-    if (this.order.some((k2) => !this.states.has(k2))) this.order = this.order.filter((k2) => this.states.has(k2));
+    this.order = this.order.filter((key) => { const s = this.states.get(key), gone = s.dead && s.a <= 0.02; if (gone) this.states.delete(key); return !gone; });
     this.draw(now);
-    if (moving || UI.scanning) this.raf = requestAnimationFrame((t) => this.frame(t));
+    if (moving || (UI.scanning && UI.mapShown())) this.raf = requestAnimationFrame((t) => this.frame(t));
   }
 
   // ---------- drawing ----------
@@ -263,8 +261,10 @@ class TreeMap {
   }
   label(s, name, size, ink, sub) {
     const ctx = this.ctx;
+    // Each font size makes the browser keep one more font: a moving cell goes through few of them, a still one gets its exact size.
+    const still = s.w === s.tw && s.h === s.th, px = (v) => (still ? v : Math.round(v * 2) / 2);
     if (s.w < 40 && s.h > 70 && s.w >= 12) { // thin tall cell: write the name sideways
-      const fs = Math.max(10, Math.min(13, s.w - 6));
+      const fs = px(Math.max(10, Math.min(13, s.w - 6)));
       ctx.save(); ctx.translate(s.x + s.w / 2, s.y + s.h / 2); ctx.rotate(-Math.PI / 2);
       ctx.textAlign = 'center'; ctx.font = `700 ${fs}px ${FONT}`; ctx.fillStyle = ink;
       const lab = this.fit(name + '  ' + size, s.h - 12) || this.fit(name, s.h - 12);
@@ -272,13 +272,13 @@ class TreeMap {
       return;
     }
     if (s.w < 26 || s.h < 14) return;
-    const fs = Math.max(11, Math.min(22, Math.sqrt(s.w * s.h) / 9));
+    const fs = px(Math.max(11, Math.min(22, Math.sqrt(s.w * s.h) / 9)));
     ctx.textAlign = 'center'; ctx.font = `700 ${fs}px ${FONT}`;
     const lab = this.fit(name, s.w - 12);
     if (!lab) { ctx.textAlign = 'left'; return; }
     const two = s.h > fs * 2.6, cx = s.x + s.w / 2, cy = s.y + s.h / 2;
     ctx.fillStyle = ink; ctx.fillText(lab, cx, two ? cy - fs * 0.45 : cy);
-    if (two) { ctx.font = `400 ${Math.max(10, fs * 0.72)}px ${FONT}`; ctx.fillStyle = sub; ctx.fillText(this.fit(size, s.w - 12), cx, cy + fs * 0.7); }
+    if (two) { ctx.font = `400 ${px(Math.max(10, fs * 0.72))}px ${FONT}`; ctx.fillStyle = sub; ctx.fillText(this.fit(size, s.w - 12), cx, cy + fs * 0.7); }
     ctx.textAlign = 'left';
   }
   draw(now = performance.now()) {
@@ -288,25 +288,27 @@ class TreeMap {
     ctx.textBaseline = 'middle';
     const pulse = 0.5 + 0.5 * Math.sin(now / 260);
     for (const key of this.order) {
-      const s = states.get(key); if (!s || s.wait > 0 || s.a < 0.01) continue;
-      const t = s.t, n = t.node;
-      if (t.depth === 0) continue;
-      ctx.globalAlpha = Math.max(0, Math.min(1, s.a));
-      if (s.w < 0.5 || s.h < 0.5) continue;
-      const hv = Math.max(0, Math.min(1, s.hv || 0)), hov = hv > 0.5, T = toneOf(t.depth);
+      const s = states.get(key), t = s.t, n = t.node;
+      if (s.wait > 0 || s.a < 0.01 || t.depth === 0 || s.w < 0.5 || s.h < 0.5) continue;
+      const alpha = ctx.globalAlpha = Math.max(0, Math.min(1, s.a));
+      const hv = Math.max(0, Math.min(1, s.hv || 0)), T = toneOf(t.depth);
       const r = Math.min(radiusOf(t.depth), s.w / 2, s.h / 2);
+      const block = (color) => { ctx.fillStyle = color; ctx.beginPath(); ctx.roundRect(s.x, s.y, s.w, s.h, r); ctx.fill(); };
+      const outline = (strength) => {
+        ctx.globalAlpha = alpha * strength; ctx.strokeStyle = T.line; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.roundRect(s.x + 0.75, s.y + 0.75, s.w - 1.5, s.h - 1.5, r); ctx.stroke(); ctx.globalAlpha = alpha;
+      };
       if (t.kind === 'rest') {
-        ctx.fillStyle = T.rest; ctx.beginPath(); ctx.roundRect(s.x, s.y, s.w, s.h, r); ctx.fill();
-        if (hv > 0.01) { ctx.globalAlpha *= hv; ctx.strokeStyle = T.line; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.roundRect(s.x + 0.75, s.y + 0.75, s.w - 1.5, s.h - 1.5, r); ctx.stroke(); ctx.globalAlpha = Math.max(0, Math.min(1, s.a)); }
+        block(T.rest);
+        if (hv > 0.01) outline(hv);
         this.label(s, `+ ${n.n}`, UI.bytes(n.s), T.restInk, T.restInk);
       } else if (t.kind === 'file' || t.leaf) {
-        ctx.fillStyle = mixHex(t.kind === 'file' ? T.file : T.fill, T.hover, hv);
-        ctx.beginPath(); ctx.roundRect(s.x, s.y, s.w, s.h, r); ctx.fill();
+        block(mixHex(t.kind === 'file' ? T.file : T.fill, T.hover, hv));
         if (n.p) { ctx.fillStyle = T === LIGHT ? `rgba(0,0,0,${0.03 + pulse * 0.06})` : `rgba(255,255,255,${0.03 + pulse * 0.06})`; ctx.fill(); }
         this.label(s, n.n, UI.bytes(n.s), T.ink, T.sub);
       } else { // opened block: header + its cells inside
-        ctx.fillStyle = T.fill; ctx.beginPath(); ctx.roundRect(s.x, s.y, s.w, s.h, r); ctx.fill();
-        if (t.open || hv > 0.01) { ctx.globalAlpha = Math.max(0, Math.min(1, s.a)) * (t.open ? 1 : hv); ctx.strokeStyle = T.line; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.roundRect(s.x + 0.75, s.y + 0.75, s.w - 1.5, s.h - 1.5, r); ctx.stroke(); ctx.globalAlpha = Math.max(0, Math.min(1, s.a)); }
+        block(T.fill);
+        if (t.open || hv > 0.01) outline(t.open ? 1 : hv);
         if (s.w > 30 && s.h > 16) {
           const hd = t.head || HEAD, cy = s.y + hd / 2 + 0.5;
           let lx = s.x + PAD + 2;
