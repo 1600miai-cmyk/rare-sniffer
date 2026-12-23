@@ -169,7 +169,7 @@ ipcMain.handle('update-check', async () => {
     const asset = (j.assets || []).find((a) => /setup.*\.exe$/i.test(a.name)) || (j.assets || []).find((a) => /\.exe$/i.test(a.name));
     lastRelease = { version: String(j.tag_name || '').replace(/^v/i, ''), url: asset && asset.browser_download_url, name: asset && asset.name, size: asset && asset.size, digest: asset && asset.digest, page: j.html_url };
     return { ok: true, current: app.getVersion(), latest: lastRelease.version, newer: newer(lastRelease.version, app.getVersion()) && !!lastRelease.url, page: lastRelease.page };
-  } catch (e) { return { ok: false, error: 'No connection to GitHub' }; }
+  } catch { return { ok: false, error: 'No connection to GitHub' }; }
 });
 // download the installer of the newest release, start it, close the app
 ipcMain.handle('update-install', async (e) => {
@@ -198,11 +198,13 @@ ipcMain.handle('update-install', async (e) => {
     await launch(file);
     setTimeout(() => app.quit(), 400);
     return { ok: true };
-  } catch (err) { return fail('Update failed'); }
+  } catch { return fail('Update failed'); }
 });
 // Installers of earlier updates: the last one was still in use when the app closed.
 function cleanOldUpdates() {
-  for (const name of fs.readdirSync(os.tmpdir())) if (name.startsWith(UPDATE_PREFIX)) fs.rm(path.join(os.tmpdir(), name), { recursive: true, force: true }, () => {});
+  fs.readdir(os.tmpdir(), (_err, names = []) => {
+    for (const name of names) if (name.startsWith(UPDATE_PREFIX)) fs.rm(path.join(os.tmpdir(), name), { recursive: true, force: true }, () => {});
+  });
 }
 // Resolves once the program is really started: only then may the app close.
 function launch(file) {
@@ -354,5 +356,5 @@ ipcMain.handle('app-icon', async (_e, id) => {
 });
 ipcMain.handle('app-web', (_e, name) => shell.openExternal('https://www.bing.com/search?q=' + encodeURIComponent(name)));
 
-app.whenReady().then(() => { cleanOldUpdates(); startScanner(); createWindow(); });
+app.whenReady().then(() => { startScanner(); createWindow(); cleanOldUpdates(); });
 app.on('window-all-closed', () => { if (scanner) scanner.kill(); app.quit(); });
