@@ -111,9 +111,10 @@ function finish() {
   scanWaiters.splice(0).forEach((go) => go());
 }
 
+function stopHelper() { if (child) child.kill(); child = null; }
 function startScan(p) {
   stopped = true; clearInterval(progressTimer);
-  if (child) { try { child.kill(); } catch {} child = null; }
+  stopHelper();
   reset();
   rootPath = path.resolve(p);
   rootId = nodes.add(rootPath, -1, true);
@@ -194,10 +195,8 @@ function ageUnit(u) {
   if (/^(y|a|years?|ans?)$/.test(u)) return 365 * DAY;
   return null;
 }
-// spec: { text, deny: [ext...], ignoreApps }
+// spec: { text, allow: [ext...], deny: [ext...], ignoreApps, ignoreSystem, unusedMs }
 function makeFilter(spec) {
-  if (typeof spec === 'string') spec = { text: spec };
-  spec = spec || {};
   ignoreApps = !!spec.ignoreApps; ignoreSystem = spec.ignoreSystem !== false; unusedMs = +spec.unusedMs || 0;
   const t = String(spec.text || '').trim();
   const rule = t ? buildFilter(t) : null;
@@ -227,6 +226,15 @@ function isAppDir(i) {
   if (n === 'windowsapps') return true;
   if (n !== 'programs' || p < 0 || nameOf(p) !== 'local') return false;
   const g = nodes.parent[p]; return g >= 0 && nameOf(g) === 'appdata';
+}
+
+// What an item belongs to: 'system' (Windows), 'app' (an installed app) or false
+function ownerOf(id) {
+  for (let p = id; p >= 0 && p !== rootId; p = nodes.parent[p]) {
+    if (isSystem(p)) return 'system';
+    if (nodes.isDir(p) && isAppDir(p)) return 'app';
+  }
+  return false;
 }
 
 function extStats() {
@@ -458,13 +466,13 @@ port.on('message', (e) => {
   switch (m.type) {
     case 'scan': startScan(m.path); break;
     case 'pause': setPaused(!!m.on); break;
-    case 'stop': stopped = true; if (child) { try { child.kill(); } catch {} child = null; } if (scanning) finish(); break;
-    case 'filter': filter = makeFilter(m.spec != null ? m.spec : m.text); filterCache = null; version++; break;
+    case 'stop': stopped = true; stopHelper(); if (scanning) finish(); break;
+    case 'filter': filter = makeFilter(m.spec); filterCache = null; version++; break;
     case 'exts': send({ type: 'exts', reqId: m.reqId, list: extStats() }); break;
     case 'view': view(m); break;
     case 'remove': remove(m.id); break;
     case 'sync': sync(m); break;
-    case 'sys': { let sys = false; for (let p = m.id; p >= 0 && p !== rootId; p = nodes.parent[p]) if (isSystem(p) || (nodes.isDir(p) && isAppDir(p))) { sys = isSystem(p) ? 'system' : 'app'; break; } send({ type: 'sys', reqId: m.reqId, sys }); break; }
+    case 'sys': send({ type: 'sys', reqId: m.reqId, sys: ownerOf(m.id) }); break;
     case 'path': send({ type: 'path', reqId: m.reqId, path: nodes.isAlive(m.id) ? fullPath(m.id) : null }); break;
   }
 });
