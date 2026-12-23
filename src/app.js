@@ -48,6 +48,7 @@ function folderSVG() {
 const UI = window.UI = {
   levels: +(localStorage.getItem('rs-levels') || 1), scanning: false, filterText: '', filterOn: true,
   bytes, count, reveal: (id) => revealItem(id),
+  mapShown: () => !['at-home', 'at-apps', 'at-clean'].some((c) => body.classList.contains(c)),
   // Hover info lives in a fixed pill (bottom-right), not next to the cursor.
   hideInfo() { $('#info').classList.remove('on'); },
   showInfo(n, total) {
