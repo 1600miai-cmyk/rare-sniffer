@@ -227,3 +227,26 @@ test('small items come page after page, biggest first, and none is lost', async 
   assert.equal(last.c.length, 50);
   assert.equal(last.rn, undefined);
 });
+
+test('Windows files are left out of a drive, whatever the way the sizes are added up', { skip: process.platform !== 'win32' }, async (t) => {
+  write('Windows/system.dll', 900); write('pagefile.sys', 500);
+  for (const name of ['readdir', 'lstat']) { // the test folder answers as if it were a whole drive
+    const real = fs.promises[name];
+    t.mock.method(fs.promises, name, (p, ...rest) => real(p.replace(/^Q:/, root), ...rest));
+  }
+  const names = async () => { const top = await tree(); return [top.s, top.f, top.c.map((c) => c.n)]; };
+  await scan('Q:\\');
+  tell({ type: 'filter', spec: { ignoreSystem: false } });
+  const windows = child(await tree(), 'Windows'), all = await names();
+  tell({ type: 'filter', spec: {} });
+
+  const usual = await names(), inside = (await ask({ type: 'view', id: windows.i, maxDepth: 10 })).tree;
+  tell({ type: 'filter', spec: { text: '*' } });
+  const filtered = await names();
+  tell({ type: 'filter', spec: {} });
+
+  assert.deepEqual(all, [13900, 6, ['Game', 'GameTwo', 'Windows', 'pagefile.sys']]);
+  assert.deepEqual(usual, [12500, 4, ['Game', 'GameTwo']]);
+  assert.deepEqual(filtered, usual);
+  assert.deepEqual([inside.s, inside.f, inside.c], [0, 0, undefined]);
+});
