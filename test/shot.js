@@ -38,10 +38,10 @@ app.on('browser-window-created', async (_e, win) => {
   await js(`map.go({ v: map.rootId, e: [], r: null, f: null })`); await wait(900);
   console.log('[renderer] at base, canBack/canForward:', await js(`JSON.stringify([map.canBack, map.canForward, $('#back').disabled])`));
   await press(Math.round(big[0]), Math.round(big[1] + 72)); await wait(900); await state('reopened');
-  await js(`goHome()`); await wait(800); await state('after home'); await shot('10-home-again');
+  await js(`showHome()`); await wait(800); await state('after home'); await shot('10-home-again');
   const r2 = await js(`(() => { const b = document.querySelector('.drive .fold').getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()`);
   await press(Math.round(r2[0]), Math.round(r2[1])); await wait(420); await shot('11-switching'); await wait(900); await shot('12-back-on-cells'); await state('back on cells');
-  await js(`goHome()`); await wait(800);
+  await js(`showHome()`); await wait(800);
   const r3 = await js(`(() => { const b = document.querySelector('.drive.apps .fold').getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()`);
   await press(Math.round(r3[0]), Math.round(r3[1])); await wait(420); await shot('13-apps-switching'); await wait(1200); await shot('14-apps');
   app.quit();

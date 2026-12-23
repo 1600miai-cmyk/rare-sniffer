@@ -414,7 +414,7 @@ class TreeMap {
       const h = this.hit(...this.local(e));
       if (!h || h.t.kind === 'rest') return UI.closeMenu();
       this.hoverKey = h.key; this.kick();
-      UI.openMenu(e, h.t.node, { zoom: h.t.kind === 'dir' ? () => this.zoomTo(h.t.node.i) : null, after: () => this.refresh() });
+      UI.openMenu(e, h.t.node, h.t.kind === 'dir' ? () => this.zoomTo(h.t.node.i) : null);
     });
   }
 }

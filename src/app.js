@@ -15,9 +15,8 @@ const count = (n) => nf0.format(n);
 function secs(ms) { return ms < 60000 ? nf1.format(ms / 1000) + ' s' : Math.floor(ms / 60000) + ' min ' + Math.round((ms % 60000) / 1000) + ' s'; }
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-if (sniff.platform === 'win32') body.classList.add('win');
 
-const { createSpring, REDUCED } = window.Motion;
+const { stepSpring, PRESETS, REDUCED } = window.Motion;
 
 // Runs a step function every frame until it returns false.
 function runSprings(stepFn) {
@@ -25,18 +24,24 @@ function runSprings(stepFn) {
   const tick = (now) => { const dt = Math.min(0.05, (now - last) / 1000); last = now; if (stepFn(dt)) requestAnimationFrame(tick); };
   requestAnimationFrame(tick);
 }
-// "pop" preset bounce (skill recipe: icon / badge pop)
-function popIcon(el, amount = 0.12) {
+// A clicked chip bounces: it starts at its own size with some speed
+const POP_SPEED = 1.84;
+function popIcon(el) {
   if (REDUCED.matches) return;
-  const sp = createSpring(1, 'pop'); sp.kick(amount * 23);
-  runSprings((dt) => { const v = sp.step(dt); el.style.scale = v.toFixed(4); if (sp.settled(0.001)) { el.style.scale = ''; return false; } return true; });
+  const s = { x: 1, v: POP_SPEED };
+  runSprings((dt) => {
+    stepSpring(s, 'x', 'v', 1, PRESETS.pop, dt);
+    const settled = Math.abs(s.x - 1) < 0.001 && Math.abs(s.v) < 0.01;
+    el.style.scale = settled ? '' : s.x.toFixed(4);
+    return !settled;
+  });
 }
 
 // ---------- icons ----------
 // Folder (after Tom's reference video): flat frosted front, cards inside fan out when it opens.
 function folderSVG() {
   return `<div class="fold">
-    <svg class="f-back" viewBox="0 0 150 112" preserveAspectRatio="none"><path fill="url(#g-back)" d="M0 12a10 10 0 0 1 10-10h34a10 10 0 0 1 7.6 3.5l4.6 5.3a10 10 0 0 0 7.6 3.5H140a10 10 0 0 1 10 10V102a10 10 0 0 1-10 10H10A10 10 0 0 1 0 102z"/></svg>
+    <svg class="f-back" viewBox="0 0 150 112" preserveAspectRatio="none"><path d="M0 12a10 10 0 0 1 10-10h34a10 10 0 0 1 7.6 3.5l4.6 5.3a10 10 0 0 0 7.6 3.5H140a10 10 0 0 1 10 10V102a10 10 0 0 1-10 10H10A10 10 0 0 1 0 102z"/></svg>
     <div class="f-card c1"></div>
     <div class="f-card c2"><i></i><i></i><i></i></div>
     <div class="f-card c3"><i></i><i></i><i></i></div>
@@ -46,7 +51,7 @@ function folderSVG() {
 
 // ---------- shared UI helpers (used by treemap.js too) ----------
 const UI = window.UI = {
-  levels: +(localStorage.getItem('rs-levels') || 1), scanning: false, filterText: '', filterOn: true,
+  levels: +(localStorage.getItem('rs-levels') || 1), scanning: false, filterOn: true,
   bytes, count, reveal: (id) => revealItem(id),
   mapShown: () => !['at-home', 'at-apps', 'at-clean'].some((c) => body.classList.contains(c)),
   // Hover info lives in a fixed pill (bottom-right), not next to the cursor.
@@ -76,17 +81,22 @@ const UI = window.UI = {
     menu.style.left = Math.max(8, Math.min(e.clientX, innerWidth - w - 8)) + 'px';
     menu.style.top = Math.max(8, Math.min(e.clientY, innerHeight - h - 8)) + 'px';
   },
-  openMenu(e, n, { zoom, after } = {}) {
-    UI.hideInfo();
+  // Empties the menu and writes its title. add(label, fn, cls) adds one line.
+  startMenu(title) {
     const menu = $('#menu'); menu.innerHTML = '';
-    const head = document.createElement('div'); head.className = 'h'; head.textContent = `${n.n} · ${bytes(n.s)}`; menu.appendChild(head);
+    const head = document.createElement('div'); head.className = 'h'; head.textContent = title; menu.appendChild(head);
     const add = (label, fn, cls) => { const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls; b.onclick = () => { UI.closeMenu(); fn(); }; menu.appendChild(b); };
+    return { menu, head, add };
+  },
+  openMenu(e, n, zoom) {
+    UI.hideInfo();
+    const { menu, head, add } = UI.startMenu(`${n.n} · ${bytes(n.s)}`);
     if (zoom) add('Zoom into folder', zoom);
     add(n.d ? 'Open folder' : 'Open file', () => openItem(n));
     add('Show in Explorer', () => revealItem(n.i));
     add('Copy path', async () => { await sniff.copyPath(n.i); toast('Path copied'); });
     menu.appendChild(document.createElement('hr'));
-    add('Move to Recycle Bin…', () => askTrash(n, after), 'danger');
+    add('Move to Recycle Bin…', () => askTrash(n), 'danger');
     UI.placeMenu(e);
     // an installed app? offer its own uninstaller first
     if (n.d) sniff.path(n.i).then((p) => p && sniff.appForPath(p)).then((a) => {
@@ -109,7 +119,7 @@ let toastTimer;
 // keep: stays until the next message, for work that takes time
 function toast(t, keep) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toastTimer); if (!keep) toastTimer = setTimeout(() => el.classList.remove('on'), 2200); }
 
-// ---------- small popovers (filter, never used, info, help) ----------
+// ---------- small popovers (filter, never used, info) ----------
 const POPS = { fpanel: '#fbtn', upanel: '#ubtn', ipanel: '#infobtn' };
 const isOpen = (id) => $('#' + id).classList.contains('on');
 function openPop(id) {
@@ -292,7 +302,7 @@ $('#c-ok').onchange = (e) => { $('#c-yes').disabled = !e.target.checked; };
 $('#c-no').onclick = () => closeConfirm(false);
 $('#c-yes').onclick = () => { if (!$('#c-yes').disabled) closeConfirm(true); };
 
-async function askTrash(n, after) {
+async function askTrash(n) {
   const [sys, p] = await Promise.all([sniff.sys(n.i), sniff.path(n.i)]);
   const what = n.d ? `${count(n.f || 0)} files inside` : (n.u ? `last used ${ago(n.u)}` : 'file');
   if (sys === 'system') {
@@ -320,7 +330,7 @@ async function askTrash(n, after) {
   }
   if (r.ok || r.failed) {
     toast(r.ok ? done : `${count(r.failed)} item${r.failed > 1 ? 's' : ''} could not be deleted. Close the apps that use them and try again.`);
-    refreshAll(); if (after && after !== refreshAll) after();
+    refreshAll();
     refreshRecycle(); syncBin();
     const s = await syncCells(r.dir, 1);
     if (s && !s.found && rootPath === scanned && !UI.scanning) startScan(rootPath); // only when that folder cannot be read alone
@@ -364,35 +374,33 @@ $('#rbbtn').onclick = async () => {
 };
 
 // ---------- toolbar & keys ----------
+function showLevels() { $('#lv').textContent = UI.levels + (UI.levels > 1 ? ' levels' : ' level'); $('#lv').dataset.n = UI.levels; }
 function setLevels(n) {
   UI.levels = clamp(n, 1, 6);
   localStorage.setItem('rs-levels', UI.levels);
-  $('#lv').textContent = UI.levels + (UI.levels > 1 ? ' levels' : ' level'); $('#lv').dataset.n = UI.levels;
-  refreshAll();
+  showLevels(); refreshAll();
 }
 $('#lv-up').onclick = () => setLevels(UI.levels + 1);
 $('#lv-down').onclick = () => setLevels(UI.levels - 1);
-$('#lv').textContent = UI.levels + (UI.levels > 1 ? ' levels' : ' level'); $('#lv').dataset.n = UI.levels;
+showLevels();
 $('#rescan').onclick = () => { if (rootPath) startScan(rootPath); };
 $('#stop').onclick = () => sniff.stop();
 $('#pause').onclick = () => { const on = !body.classList.contains('paused'); body.classList.toggle('paused', on); $('#pause').title = on ? 'Resume the scan' : 'Pause the scan'; sniff.pause(on); };
-const goHome = () => showHome();
-$('#home').onclick = goHome;
-$('#brand').onclick = () => { if (!body.classList.contains('at-home')) goHome(); };
-$('#apps-crumb button').onclick = () => {};
+$('#home').onclick = showHome;
+$('#brand').onclick = () => { if (!body.classList.contains('at-home')) showHome(); };
 
 window.addEventListener('keydown', (e) => {
   if ($('#confirm').classList.contains('on')) { if (e.key === 'Escape') closeConfirm(false); return; }
   if (e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' && e.target.type !== 'range') { if (e.key === 'Escape') e.target.blur(); return; }
   if (e.key === 'Escape' && UI.menuOpen()) { UI.closeMenu(); return; }
   if (e.key === 'Escape' && Object.keys(POPS).some(isOpen)) { closeAllPops(); return; }
-  if (body.classList.contains('at-apps') || body.classList.contains('at-clean')) { if (e.key === 'Escape' || e.key === 'Backspace') goHome(); return; }
+  if (body.classList.contains('at-apps') || body.classList.contains('at-clean')) { if (e.key === 'Escape' || e.key === 'Backspace') showHome(); return; }
   if (body.classList.contains('at-home')) return;
   if ((e.key === 'Backspace' || e.key === 'Escape' || (e.altKey && e.key === 'ArrowLeft')) && map) { e.preventDefault(); map.back(); }
   if (e.altKey && e.key === 'ArrowRight' && map) map.forward();
   if (e.key === '+' || e.key === '=') setLevels(UI.levels + 1);
   if (e.key === '-') setLevels(UI.levels - 1);
-  if (((e.ctrlKey && e.key === 'f') || e.key === '/') && !body.classList.contains('at-home')) { e.preventDefault(); openFilter(); $('#f-search').focus(); }
+  if (((e.ctrlKey && e.key === 'f') || e.key === '/')) { e.preventDefault(); openFilter(); $('#f-search').focus(); }
 });
 window.addEventListener('mouseup', (e) => { if (!map || body.classList.contains('at-home')) return; if (e.button === 3) map.back(); if (e.button === 4) map.forward(); });
 document.addEventListener('mousedown', (e) => {
@@ -415,8 +423,7 @@ window.addEventListener('drop', (e) => {
 // Whole numbers only, never goes backwards, eased without overshoot: no jumping digits.
 let pctUsed = 0, pctShown = 0, pctTarget = 0, pctRunning = false, pctText = '';
 function setupPct(p) {
-  const norm = (x) => x.replace(/[\\/]+$/, '').toLowerCase();
-  const d = drivesCache.find((x) => norm(x.path) === norm(p));
+  const d = drivesCache.find((x) => normP(x.path) === normP(p));
   pctUsed = d ? d.total - d.free : 0; pctShown = 0; pctTarget = 0; pctText = '';
   $('#pct').classList.toggle('na', !pctUsed);
   drawPct();
@@ -511,7 +518,7 @@ function applyFilter(now) {
 }
 function chip(label, cls, title, onclick) {
   const b = document.createElement('button'); b.textContent = label; b.className = cls || ''; if (title) b.title = title;
-  b.onclick = () => { onclick(); popIcon(b, 0.08); }; return b;
+  b.onclick = () => { onclick(); popIcon(b); }; return b;
 }
 function renderPanel() {
   $('#f-apps').checked = F.apps; $('#f-sys').checked = F.sys;
@@ -559,7 +566,7 @@ $('#f-apps').onchange = (e) => { F.apps = e.target.checked; applyFilter(); };
 $('#f-sys').onchange = (e) => { F.sys = e.target.checked; applyFilter(); };
 $('#f-search').addEventListener('input', (e) => { extQuery = e.target.value; renderPanel(); });
 let textTimer;
-$('#filter').addEventListener('input', (e) => { clearTimeout(textTimer); textTimer = setTimeout(() => { F.text = e.target.value; UI.filterText = F.text; applyFilter(); }, 250); });
+$('#filter').addEventListener('input', (e) => { clearTimeout(textTimer); textTimer = setTimeout(() => { F.text = e.target.value; applyFilter(); }, 250); });
 $('#f-reset').onclick = () => { F.sys = true; F.apps = false; F.off.clear(); F.only = null; F.text = ''; $('#filter').value = ''; renderPanel(); applyFilter(); };
 
 // ---------- never used files ----------
@@ -603,10 +610,9 @@ async function checkUpdate(quiet) {
   const r = await sniff.updateCheck();
   if (r.ok) upd = r;
   renderUpdate();
-  if (quiet) { if (r.ok && r.newer) toast(`Rare Sniffer ${r.latest} is available. Open “I” to update.`); return r; }
-  if (!r.ok) toast(r.error);
+  if (quiet) { if (r.ok && r.newer) toast(`Rare Sniffer ${r.latest} is available. Open “I” to update.`); }
+  else if (!r.ok) toast(r.error);
   else if (!r.newer) toast(`You have the latest version (${r.current})`);
-  return r;
 }
 sniff.onUpdateProgress((p) => { if (updBusy) $('#i-update').textContent = `Downloading ${p}%`; });
 $('#i-update').onclick = async () => {
@@ -644,6 +650,8 @@ async function openApps(el) {
 }
 const appSize = (a) => (a.sizeKB || 0) * 1024;
 function fmtDate(d) { return /^\d{8}$/.test(d || '') ? new Date(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8)).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }) : ''; }
+const icons = new Map();                // asked once per app, not each time the list is drawn
+function iconOf(id) { if (!icons.has(id)) icons.set(id, sniff.appIcon(id)); return icons.get(id); }
 function renderApps() {
   const list = $('#apps-list');
   const q = appsQ.trim().toLowerCase();
@@ -661,7 +669,7 @@ function renderApps() {
     const r = document.createElement('div'); r.className = 'app-row'; r.style.animationDelay = Math.min(i, 24) * 0.012 + 's';
     r.innerHTML = '<span class="ar-ico"></span><div class="ar-main"><b></b><span></span></div><em class="ar-size"></em><em class="ar-date"></em><div class="ar-act"><button class="pill un">Uninstall</button><button class="pill ghost more">•••</button></div>';
     const ico = r.querySelector('.ar-ico'); ico.textContent = (a.name.match(/[A-Za-z0-9]/) || ['?'])[0].toUpperCase();
-    sniff.appIcon(a.id).then((url) => { if (url) { ico.textContent = ''; ico.style.backgroundImage = `url(${url})`; ico.classList.add('img'); } });
+    iconOf(a.id).then((url) => { if (url) { ico.textContent = ''; ico.style.backgroundImage = `url(${url})`; ico.classList.add('img'); } });
     r.querySelector('b').textContent = a.name;
     r.querySelector('.ar-main span').textContent = [a.publisher, a.version].filter(Boolean).join(' · ');
     r.querySelector('.ar-size').textContent = appSize(a) ? bytes(appSize(a)) : '—';
@@ -675,9 +683,7 @@ function renderApps() {
   list.appendChild(frag);
 }
 function appMenu(e, a) {
-  const menu = $('#menu'); menu.innerHTML = '';
-  const head = document.createElement('div'); head.className = 'h'; head.textContent = a.name; menu.appendChild(head);
-  const add = (label, fn, cls) => { const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls; b.onclick = () => { UI.closeMenu(); fn(); }; menu.appendChild(b); };
+  const { menu, add } = UI.startMenu(a.name);
   add('Uninstall', () => uninstallApp(a));
   if (a.dir) add('Open install folder', () => sniff.appOpenFolder(a.id));
   if (a.kind === 'desktop') add('Show in Registry', () => sniff.appRegedit(a.id));
