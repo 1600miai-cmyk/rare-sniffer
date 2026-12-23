@@ -275,12 +275,28 @@ function buildFilter(text) {
   };
 }
 
+let IS_WIN_DRIVE = false;
+// Only the Windows files are left out (the default on a drive): they are a few items of the root, nothing to add up again.
+function withoutSystem(viewId) {
+  const hidden = new Set(nodes.kids(rootId).filter(isSystem));
+  let top = viewId; while (nodes.parent[top] > rootId) top = nodes.parent[top];
+  const none = hidden.has(top);              // the view itself is inside a hidden folder
+  const reader = (values) => {
+    let left = values[rootId]; for (const i of hidden) left -= values[i];
+    return (i) => (i === rootId ? left : none || hidden.has(i) ? 0 : values[i]);
+  };
+  return { S: reader(nodes.size), F: reader(nodes.files) };
+}
+// Size and number of files as the filter sees them, for the view of one folder
+function measures(viewId) {
+  const byRoot = ignoreSystem && IS_WIN_DRIVE;
+  if (!filter && !ignoreApps && !unusedMs) return byRoot ? withoutSystem(viewId) : { S: (i) => nodes.size[i], F: (i) => nodes.files[i] };
+  const { s, f } = effective(byRoot);
+  return { S: (i) => s[i], F: (i) => f[i] };
+}
 // Effective (filtered) sizes; ids are created parent-before-child, so a
 // reverse pass aggregates everything in O(n).
-let IS_WIN_DRIVE = false;
-function effective() {
-  const byRoot = ignoreSystem && IS_WIN_DRIVE;
-  if (!filter && !ignoreApps && !byRoot && !unusedMs) return null;
+function effective(byRoot) {
   const n = nodes.length;
   if (filterCache && filterCache.version === version && filterCache.n === n) return filterCache;
   // the same arrays serve again: no new memory at each refresh
@@ -312,9 +328,7 @@ function view({ reqId, id, minFrac, maxNodes, maxDepth, expand, restOf, auto }) 
   const open = new Set(expand || []);
   if (rootId < 0) return send({ type: 'view', reqId, tree: null });
   if (id == null || id < 0 || !nodes.isAlive(id)) id = rootId;
-  const eff = effective();
-  const S = eff ? (i) => eff.s[i] : (i) => nodes.size[i];
-  const F = eff ? (i) => eff.f[i] : (i) => nodes.files[i];
+  const { S, F } = measures(id);
   let budget = maxNodes || 12000;
   const min = Math.max(1, S(id) * (minFrac || 0));
   const AUTO = auto == null ? 3 : auto; // levels shown automatically inside an opened block (SpaceSniffer-like)
@@ -358,7 +372,7 @@ function view({ reqId, id, minFrac, maxNodes, maxDepth, expand, restOf, auto }) 
         if (restS > 0) { node.rs = restS; node.rn = restN; }
       }
     } else {
-      node.m = nodes.changed[i] * 1000; node.u = (nodes.opened[i] || nodes.changed[i]) * 1000;
+      node.u = (nodes.opened[i] || nodes.changed[i]) * 1000;
     }
     return node;
   }
